@@ -1,0 +1,160 @@
+<UserControl
+    x:Class="Ilot.Modules.Media.Radio.RadioPanel"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:Ilot.Controls">
+
+    <!--
+        Under the player, the whole width of the open notch: a bar that is always there (the radio, its quality, its
+        rate, its volume), and the stations under it, shown on demand: the notch grows down to show them (see
+        MediaView.OpenShape). No colour of its own: the stations' covers are the only pictures.
+    -->
+    <Grid x:Name="Root" VerticalAlignment="Top">
+        <Grid.RowDefinitions>
+            <RowDefinition x:Name="BarRow" Height="50" />
+            <RowDefinition x:Name="PickerRow" Height="128" />
+        </Grid.RowDefinitions>
+
+        <!--  ── The bar ──  -->
+        <Grid
+            x:Name="Bar"
+            Height="30"
+            Margin="20,4,16,0"
+            VerticalAlignment="Top"
+            ColumnSpacing="8">
+            <!--  The rate is never cut: the station's name, in the button, gives way first (the player shows it too).  -->
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+
+            <!--  The radio: opens the stations; once one is chosen, its cover and its name.  -->
+            <controls:MotionButton
+                x:Name="RadioButton"
+                Height="30"
+                MinWidth="0"
+                MaxWidth="180"
+                Padding="5,0,12,0"
+                AutomationProperties.Name="Radio lofi : choisir une station"
+                Style="{StaticResource NotchPillButtonStyle}">
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                    <Border
+                        x:Name="ButtonCover"
+                        Width="20"
+                        Height="20"
+                        Background="{StaticResource NotchPlaceholderBrush}"
+                        CornerRadius="5">
+                        <Image x:Name="ButtonCoverImage" Stretch="UniformToFill" />
+                    </Border>
+                    <TextBlock
+                        x:Name="RadioLabel"
+                        VerticalAlignment="Center"
+                        FontSize="12.5"
+                        Text="Radio lofi"
+                        TextTrimming="CharacterEllipsis" />
+                    <FontIcon
+                        x:Name="Chevron"
+                        Margin="0,1,0,0"
+                        FontFamily="Segoe Fluent Icons"
+                        FontSize="9"
+                        Foreground="{StaticResource NotchSecondaryTextBrush}"
+                        Glyph="&#xE70D;" />
+                </StackPanel>
+            </controls:MotionButton>
+
+            <!--  Quality: three segments, the chosen one under a sliding light.  -->
+            <Border
+                x:Name="QualityTrack"
+                Grid.Column="1"
+                Height="30"
+                Padding="2"
+                Background="{StaticResource NotchFieldBrush}"
+                CornerRadius="15">
+                <Grid>
+                    <Border
+                        x:Name="QualityLight"
+                        HorizontalAlignment="Left"
+                        Background="#2EFFFFFF"
+                        CornerRadius="13"
+                        IsHitTestVisible="False" />
+                    <StackPanel x:Name="QualityButtons" Orientation="Horizontal" />
+                </Grid>
+            </Border>
+
+            <!--  Its rate, and what an hour of it takes.  -->
+            <TextBlock
+                x:Name="RateText"
+                Grid.Column="2"
+                VerticalAlignment="Center"
+                FontSize="12"
+                Foreground="{StaticResource NotchSecondaryTextBrush}" />
+
+            <!--  The radio's own volume (the system's stays as it is).  -->
+            <StackPanel
+                x:Name="VolumePanel"
+                Grid.Column="4"
+                Orientation="Horizontal"
+                Spacing="4">
+                <controls:MotionButton
+                    x:Name="MuteButton"
+                    Width="26"
+                    Height="26"
+                    AutomationProperties.Name="Couper ou rétablir le son de la radio">
+                    <FontIcon
+                        x:Name="MuteGlyph"
+                        FontFamily="Segoe Fluent Icons"
+                        FontSize="13"
+                        Foreground="{StaticResource NotchSecondaryTextBrush}"
+                        Glyph="&#xE767;" />
+                </controls:MotionButton>
+                <controls:Scrubber
+                    x:Name="VolumeScrubber"
+                    Width="60"
+                    VerticalAlignment="Center"
+                    AutomationProperties.Name="Volume de la radio" />
+            </StackPanel>
+
+            <!--  Puts the radio away: the player shows the other apps again.  -->
+            <controls:MotionButton
+                x:Name="StopButton"
+                Grid.Column="5"
+                Width="30"
+                Height="30"
+                AutomationProperties.Name="Arrêter la radio"
+                ToolTipService.ToolTip="Arrêter la radio">
+                <FontIcon
+                    FontFamily="Segoe Fluent Icons"
+                    FontSize="12"
+                    Foreground="{StaticResource NotchSecondaryTextBrush}"
+                    Glyph="&#xE711;" />
+            </controls:MotionButton>
+        </Grid>
+
+        <!--  ── The stations: the season's and the ambiances, then the stations of the one chosen ──  -->
+        <Grid x:Name="Picker" Grid.Row="1">
+            <StackPanel
+                x:Name="Moods"
+                Height="28"
+                Margin="20,0,20,0"
+                VerticalAlignment="Top"
+                Orientation="Horizontal"
+                Spacing="4" />
+            <Grid
+                x:Name="Stations"
+                Height="64"
+                Margin="14,40,14,0"
+                VerticalAlignment="Top"
+                ColumnSpacing="6">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+            </Grid>
+        </Grid>
+    </Grid>
+</UserControl>

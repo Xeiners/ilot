@@ -32,7 +32,7 @@ internal static class TaskbarSpots
     public static bool HasTaskbar(nint monitor) => All().Any(tray => NativeMethods.MonitorFromWindow(tray, NativeMethods.MONITOR_DEFAULTTONEAREST) == monitor);
 
     /// <summary>Every visible taskbar: the main one, then the other screens' ones.</summary>
-    private static List<nint> All()
+    public static List<nint> All()
     {
         var trays = new List<nint>();
         nint main = NativeMethods.FindWindow("Shell_TrayWnd", null);

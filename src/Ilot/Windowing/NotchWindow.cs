@@ -20,6 +20,21 @@ public sealed class NotchWindow : Window
     private const int MaxKeyboardTries = 4;
     private static readonly TimeSpan KeyboardRetryDelay = TimeSpan.FromMilliseconds(70);
 
+    /// <summary>A shell surface's window (the Start menu's): top-level, in a layer of the screen above every app's.</summary>
+    private const string ShellSurfaceClass = "Windows.UI.Core.CoreWindow";
+
+    /// <summary>
+    /// The Start menu gone, how long the pointer is still followed: it takes this long to go (its own motion), and the notch
+    /// gets no mouse until then.
+    /// </summary>
+    private static readonly TimeSpan UncoverDelay = TimeSpan.FromMilliseconds(400);
+
+    /// <summary>A click on the taskbar (its Start button?): how long the Start menu may take to come.</summary>
+    private static readonly TimeSpan StartMenuDelay = TimeSpan.FromMilliseconds(400);
+
+    /// <summary>The Start menu put away for the keyboard: how long it may take to go before the notch tries all the same.</summary>
+    private static readonly TimeSpan StartMenuGoneDelay = TimeSpan.FromMilliseconds(1000);
+
     private readonly NotchView _view;
     private readonly NotchLayout _layout;
     private readonly nint _hwnd;
@@ -30,7 +45,20 @@ public sealed class NotchWindow : Window
     private readonly PointerWatcher _pointerWatcher;
     private readonly ClickWatcher _clickWatcher;
     private readonly DispatcherQueueTimer _keyboardRetry;
+    private readonly PointerWatcher _coverWatcher;
+    private readonly DispatcherQueueTimer _uncovered;
+    private readonly DispatcherQueueTimer _startMenuWait;
+    private readonly DispatcherQueueTimer _startMenuGone;
     private double _scale = 1;
+
+    /// <summary>The Start menu over the notch (0 if none).</summary>
+    private nint _cover;
+
+    /// <summary>The app last in front (not a shell surface, not the notch): the one the Start menu came over.</summary>
+    private nint _lastApp;
+
+    /// <summary>The Start menu being put away for the keyboard (0 if none): the notch takes it once the menu is gone.</summary>
+    private nint _startMenuLeaving;
     private RectInt32 _appliedRegion;
     private RectInt32[] _appliedSides = [];
     private bool _shown;
@@ -79,7 +107,7 @@ public sealed class NotchWindow : Window
         {
             if (_view.IsEngaged)
             {
-                _clickWatcher.Watch(_view.OnClickedOutside);
+                _clickWatcher.Watch(OnClickedOutside);
             }
             else
             {
@@ -113,11 +141,32 @@ public sealed class NotchWindow : Window
         };
         _fullscreen = new FullscreenWatcher(DispatcherQueue);
         _fullscreen.Changed += (_, _) => UpdateConcealment();
+        _coverWatcher = new PointerWatcher(DispatcherQueue);
+        _uncovered = DispatcherQueue.CreateTimer();
+        _uncovered.Interval = UncoverDelay;
+        _uncovered.IsRepeating = false;
+        _uncovered.Tick += (_, _) => EndCover();
+        _startMenuWait = DispatcherQueue.CreateTimer();
+        _startMenuWait.Interval = StartMenuDelay;
+        _startMenuWait.IsRepeating = false;
+        _startMenuWait.Tick += (_, _) => DecideTaskbarClick();
+        _startMenuGone = DispatcherQueue.CreateTimer();
+        _startMenuGone.Interval = StartMenuGoneDelay;
+        _startMenuGone.IsRepeating = false;
+        _startMenuGone.Tick += (_, _) => KeyboardAfterStartMenu();
         _fullscreen.ForegroundChanged += (_, _) =>
         {
-            if (_typing && NativeMethods.GetForegroundWindow() != _hwnd)
+            nint foreground = NativeMethods.GetForegroundWindow();
+            if (_typing && foreground != _hwnd)
             {
-                LoseKeyboard();
+                if (_startMenuLeaving == 0)
+                {
+                    LoseKeyboard();
+                }
+                else if (foreground != _startMenuLeaving)
+                {
+                    KeyboardAfterStartMenu(); // Gone: the app it came over is in front again.
+                }
             }
 
             // An app that keeps itself on top (a player, a call, a game's launcher) came forward over the notch: back above.
@@ -125,6 +174,8 @@ public sealed class NotchWindow : Window
             {
                 StayOnTop();
             }
+
+            OnForeground(foreground);
         };
 
         // Called by a shortcut while out of sight (an app full screen): it shows, then goes out of sight again at rest.
@@ -150,6 +201,10 @@ public sealed class NotchWindow : Window
             _fullscreen.Dispose();
             _messageHook.Dispose();
             _pointerWatcher.Dispose();
+            _coverWatcher.Dispose();
+            _uncovered.Stop();
+            _startMenuWait.Stop();
+            _startMenuGone.Stop();
             _clickWatcher.Dispose();
         };
     }
@@ -186,39 +241,201 @@ public sealed class NotchWindow : Window
     private void TakeKeyboard()
     {
         var foreground = NativeMethods.GetForegroundWindow();
+        bool surface = IsShellSurface(foreground);
         if (foreground != _hwnd)
         {
-            _keyboardOwner = foreground;
+            // The Start menu (a shell surface) goes before the notch has the keyboard: it will go back to the app the menu
+            // came over, as when it closes; never to the menu itself.
+            _keyboardOwner = surface ? _lastApp : foreground;
         }
 
         _typing = true;
         _keyboardTries = 0;
-        if (!TakeForeground())
+        if (surface)
+        {
+            PutStartMenuAway(foreground);
+        }
+        else if (!TakeForeground())
         {
             _keyboardRetry.Start(); // Windows said no this time (it was busy elsewhere): once more, in a moment.
+        }
+    }
+
+    /// <summary>
+    /// The keyboard is in the Start menu (a shortcut pressed while it is open): no app may take it from the menu (see
+    /// <see cref="StartMenu"/>). The menu is put away; Windows gives the foreground back to the app it came over, and the
+    /// notch takes it from there (<see cref="KeyboardAfterStartMenu"/>), as usual.
+    /// </summary>
+    private async void PutStartMenuAway(nint menu)
+    {
+        _startMenuLeaving = menu;
+        if (await StartMenu.CloseAsync())
+        {
+            if (_startMenuLeaving == menu)
+            {
+                _startMenuGone.Start(); // Should Windows not tell it went.
+            }
+
+            return;
+        }
+
+        // Not the Start menu (the taskbar's search…), or its button did not answer: as usual.
+        if (_startMenuLeaving == menu)
+        {
+            KeyboardAfterStartMenu();
+        }
+    }
+
+    /// <summary>The Start menu gone (or given up on): the notch takes the keyboard, as usual.</summary>
+    private void KeyboardAfterStartMenu()
+    {
+        _startMenuGone.Stop();
+        _startMenuLeaving = 0;
+        if (_typing && !TakeForeground())
+        {
+            _keyboardRetry.Start();
         }
     }
 
     /// <summary>Brings the notch to the foreground; <c>true</c> if it is there.</summary>
     private bool TakeForeground()
     {
-        if (NativeMethods.SetForegroundWindow(_hwnd) && NativeMethods.GetForegroundWindow() == _hwnd)
+        if (!NativeMethods.SetForegroundWindow(_hwnd) || NativeMethods.GetForegroundWindow() != _hwnd)
         {
-            return true;
+            // Windows only lets the app in use hand the keyboard over (after a shortcut, the notch was not clicked):
+            // share its input queue for a moment, which makes the request its own.
+            var foreground = NativeMethods.GetForegroundWindow();
+            uint target = NativeMethods.GetWindowThreadProcessId(foreground, out _);
+            uint self = NativeMethods.GetCurrentThreadId();
+            if (target != 0 && target != self && NativeMethods.AttachThreadInput(self, target, true))
+            {
+                NativeMethods.SetForegroundWindow(_hwnd);
+                NativeMethods.AttachThreadInput(self, target, false);
+            }
+
+            if (NativeMethods.GetForegroundWindow() != _hwnd)
+            {
+                return false;
+            }
         }
 
-        // Windows only lets the app in use hand the keyboard over (after a shortcut, the notch was not clicked):
-        // share its input queue for a moment, which makes the request its own.
-        var foreground = NativeMethods.GetForegroundWindow();
-        uint target = NativeMethods.GetWindowThreadProcessId(foreground, out _);
-        uint self = NativeMethods.GetCurrentThreadId();
-        if (target != 0 && target != self && NativeMethods.AttachThreadInput(self, target, true))
+        // In front: the Start menu over the notch, if it still was, is gone (the notch's process is not told of its own
+        // windows: told here).
+        OnForeground(_hwnd);
+        return true;
+    }
+
+    // ── The Start menu over the notch ───────────────────────────────────────────────────────────────────────
+
+    /// <summary>
+    /// The Start menu, open, lies over the whole screen but the taskbar, in a layer above every app's (the notch's too: no
+    /// app may go above it), and takes the mouse there: the notch, seen through it, gets none, and its window takes the
+    /// menu coming over it for the pointer leaving. Meanwhile the pointer is followed (a mouse hook, only then): the notch
+    /// opens under it and stays open as usual. The menu never closes the notch, nor the notch the menu; a click on the
+    /// notch goes to the menu, which goes away (Windows), and the next one to the notch.
+    /// </summary>
+    private void OnForeground(nint foreground)
+    {
+        bool surface = IsShellSurface(foreground);
+        if (!surface && foreground != 0 && foreground != _hwnd)
         {
-            NativeMethods.SetForegroundWindow(_hwnd);
-            NativeMethods.AttachThreadInput(self, target, false);
+            _lastApp = foreground;
         }
 
-        return NativeMethods.GetForegroundWindow() == _hwnd;
+        bool covering = surface
+            && _meantShown
+            && ToScreen(_view.HandleBounds) is { } handle
+            && Over(foreground, handle);
+        if (covering)
+        {
+            _uncovered.Stop();
+            _cover = foreground;
+            if (!_view.PointerFromWindow)
+            {
+                _view.PointerFromWindow = true;
+                _coverWatcher.Follow(PointerAt);
+                FeelPointer(); // On the notch when the menu came: it has not left.
+            }
+        }
+        else if (_cover != 0)
+        {
+            _cover = 0;
+            _uncovered.Start(); // The menu takes a moment to go: the pointer is followed until it is gone.
+        }
+    }
+
+    /// <summary>A shell surface (the Start menu, the taskbar's search…), not an app.</summary>
+    private static bool IsShellSurface(nint window) => window != 0 && NativeMethods.GetClassName(window) == ShellSurfaceClass;
+
+    /// <summary>Whether <paramref name="window"/> lies over the notch's <paramref name="handle"/> (screen pixels).</summary>
+    private static bool Over(nint window, RectInt32 handle) =>
+        NativeMethods.GetWindowRect(window, out var rect)
+        && rect.Left < handle.X + handle.Width && rect.Right > handle.X
+        && rect.Top < handle.Y + handle.Height && rect.Bottom > handle.Y;
+
+    /// <summary>The Start menu gone: the notch's own pointer events again, from where the pointer is.</summary>
+    private void EndCover()
+    {
+        _coverWatcher.Stop();
+        _view.PointerFromWindow = false;
+        FeelPointer();
+    }
+
+    private void FeelPointer()
+    {
+        if (NativeMethods.GetCursorPos(out var point))
+        {
+            PointerAt(point.X, point.Y);
+        }
+    }
+
+    /// <summary>The pointer at (<paramref name="x"/>, <paramref name="y"/>), in screen pixels, told to the notch.</summary>
+    private void PointerAt(int x, int y)
+    {
+        if (NativeMethods.GetWindowRect(_hwnd, out var window))
+        {
+            _view.PointerAt(new Windows.Foundation.Point((x - window.Left) / _scale, (y - window.Top) / _scale));
+        }
+    }
+
+    /// <summary>
+    /// A click outside the engaged notch (<paramref name="pressed"/>: the window clicked): it closes. Not for a click in
+    /// the Start menu over it (on the notch too: the menu takes it), nor for one on the taskbar that opens the menu (its
+    /// Start button): the menu lies over the notch, it does not take its place.
+    /// </summary>
+    private void OnClickedOutside(nint pressed)
+    {
+        if (pressed != 0 && pressed == _cover)
+        {
+            _clickWatcher.Watch(OnClickedOutside);
+            return;
+        }
+
+        if (pressed != 0 && NativeMethods.GetClassName(pressed) is "Shell_TrayWnd" or "Shell_SecondaryTrayWnd")
+        {
+            _startMenuWait.Start(); // Decided once the menu had time to come.
+            return;
+        }
+
+        _view.OnClickedOutside();
+    }
+
+    /// <summary>The taskbar clicked a moment ago: the notch stays if the Start menu came over it, else it closes.</summary>
+    private void DecideTaskbarClick()
+    {
+        if (!_view.IsEngaged)
+        {
+            return;
+        }
+
+        if (_cover != 0)
+        {
+            _clickWatcher.Watch(OnClickedOutside);
+        }
+        else
+        {
+            _view.OnClickedOutside();
+        }
     }
 
     private void RetryKeyboard()
@@ -242,6 +459,8 @@ public sealed class NotchWindow : Window
     private void LoseKeyboard()
     {
         _keyboardRetry.Stop();
+        _startMenuGone.Stop();
+        _startMenuLeaving = 0;
         _typing = false;
         _keyboardOwner = 0;
         _view.OnKeyboardLost();
@@ -251,6 +470,8 @@ public sealed class NotchWindow : Window
     private void ReturnKeyboard()
     {
         _keyboardRetry.Stop();
+        _startMenuGone.Stop();
+        _startMenuLeaving = 0;
         _typing = false;
         var owner = _keyboardOwner;
         _keyboardOwner = 0;

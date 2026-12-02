@@ -3,6 +3,7 @@ using Windows.UI;
 namespace Ilot.Modules.Media;
 
 /// <summary>Immutable picture of the current media session.</summary>
+/// <remarks><c>IsLive</c>: a broadcast (the lofi radio): no timeline, no lyrics.</remarks>
 public sealed record MediaSnapshot(
     string? SourceAppId,
     string Title,
@@ -14,7 +15,8 @@ public sealed record MediaSnapshot(
     bool CanSkipNext,
     bool CanSkipPrevious,
     bool CanSeek,
-    MediaTimeline Timeline)
+    MediaTimeline Timeline,
+    bool IsLive = false)
 {
     public static MediaSnapshot Empty { get; } =
         new(null, "", "", "", null, false, false, false, false, false, MediaTimeline.None);

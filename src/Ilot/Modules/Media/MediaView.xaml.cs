@@ -12,6 +12,7 @@ using Microsoft.UI.Xaml.Shapes;
 using Ilot.Composition;
 using Ilot.Modules.Media.Audio;
 using Ilot.Modules.Media.Lyrics;
+using Ilot.Modules.Media.Radio;
 using Ilot.Notch;
 using Ilot.Settings;
 using Windows.UI;
@@ -70,7 +71,7 @@ public sealed partial class MediaView : UserControl
     /// notch opens onto the player: opening onto another tab (the search…), they never ghost in on their way out. Once
     /// open, 1: OpenContent alone fades them as the tabs change.
     /// </summary>
-    private const string TabBloom =
+    internal const string TabBloom =
         "Clamp(" + NotchContext.TabOpacity + " / Max(Lerp(1, " + NotchContext.TabOpacity + ", n.Progress), 0.01), 0, 1)";
 
     // How long the "connected" / "disconnected" card shows.
@@ -94,6 +95,10 @@ public sealed partial class MediaView : UserControl
     private readonly SpringChannel _lyricsShown;
     private readonly SpringChannel _pillLyrics; // The sung line on the closed pill (not when it goes on the taskbar).
     private readonly SpringChannel _pillArt; // The artwork on the closed pill: only beside the sung line (see InPill).
+    private readonly SpringChannel _live; // The lofi radio plays: « En direct » in the timeline's place.
+    private readonly RadioPlayer _radio;
+    private readonly RadioPanel _radioPanel;
+    private bool _livePulse;
     private TaskbarLyrics? _taskbarLyrics;
     private int _wheel;
     private readonly SolidColorBrush _accentBrush;
@@ -120,8 +125,11 @@ public sealed partial class MediaView : UserControl
         AudioDeviceMonitor devices,
         VolumeWatcher volume,
         AppSettings settings,
+        RadioPlayer radio,
+        RadioCovers covers,
         NotchContext context)
     {
+        _radio = radio;
         _audio = audio;
         _devices = devices;
         ViewModel = viewModel;
@@ -133,6 +141,8 @@ public sealed partial class MediaView : UserControl
         _compositor = _motion.Compositor;
         InitializeComponent();
         Loc.Apply(this); // English, if so: its texts translated in place.
+        _radioPanel = new RadioPanel(radio, covers, settings, context, TabBloom);
+        OpenContent.Children.Add(new Canvas { Children = { _radioPanel } });
         PlaceUnderTabs(context.ContentTop);
 
         _state = _compositor.CreatePropertySet();
@@ -145,6 +155,7 @@ public sealed partial class MediaView : UserControl
         _lyricsShown = new SpringChannel(_state, "Lyrics", lyrics.IsShown ? 1 : 0);
         _pillLyrics = new SpringChannel(_state, "PillLyrics", InPill ? 1 : 0);
         _pillArt = new SpringChannel(_state, "PillArt", InPill ? 1 : 0);
+        _live = new SpringChannel(_state, "Live", viewModel.IsLive ? 1 : 0);
         _state.InsertScalar("KeepBack", 1);
         _state.InsertScalar("Bass", 0);
 
@@ -222,9 +233,16 @@ public sealed partial class MediaView : UserControl
         _context.ExpandedChanged += (_, _) =>
         {
             UpdateClock();
+            UpdateLivePulse();
             UpdateLyricsTracking();
         };
-        _context.SelectionChanged += (_, _) => UpdateClock();
+        _context.SelectionChanged += (_, _) =>
+        {
+            UpdateClock();
+            UpdateLivePulse();
+        };
+        _radio.Changed += (_, _) => ShowLive();
+        ShowLive();
 
         // The system volume: the wheel anywhere on the player (the notch's own bubble shows and sets it too).
         Bind($"Clamp((n.Expansion - 0.5) * 2.4, 0, 1) * {TabBloom}").Start(VisualOf(LyricsButton), "Opacity");
@@ -239,12 +257,14 @@ public sealed partial class MediaView : UserControl
         Loaded += (_, _) =>
         {
             UpdateVisualizer();
+            UpdateLivePulse();
             UpdateTimeline();
             UpdateLyricsTracking();
         };
         Unloaded += (_, _) =>
         {
             UpdateVisualizer();
+            UpdateLivePulse();
             UpdateClock();
             UpdateLyricsTracking();
         };
@@ -285,11 +305,38 @@ public sealed partial class MediaView : UserControl
     }
 
     /// <summary>The open layout starts below the tab bar: both columns move down by its height.</summary>
+    /// <remarks>
+    /// The player keeps the usual open height (its timeline at its foot); the radio's bar is under it, then its stations:
+    /// the tab's open notch is that much taller (see <see cref="OpenShape"/>).
+    /// </remarks>
     private void PlaceUnderTabs(double top)
     {
+        double player = _motion.Layout.Expanded.Height - top;
         PlayerColumn.Margin = new Thickness(0, top, 0, 0);
+        PlayerColumn.Height = player;
+        PlayerColumn.VerticalAlignment = VerticalAlignment.Top;
         SideColumn.Margin = new Thickness(SideColumn.Margin.Left, top, SideColumn.Margin.Right, 0);
-        ColumnDivider.Margin = new Thickness(ColumnDivider.Margin.Left, ColumnDivider.Margin.Top + top, 0, ColumnDivider.Margin.Bottom);
+        SideColumn.Height = player;
+        SideColumn.VerticalAlignment = VerticalAlignment.Top;
+        ColumnDivider.Margin = new Thickness(ColumnDivider.Margin.Left, ColumnDivider.Margin.Top + top, 0, 0);
+        ColumnDivider.Height = Math.Max(player - 48, 0); // 24 of air above and below.
+        ColumnDivider.VerticalAlignment = VerticalAlignment.Top;
+        // On a canvas: as the stations fold away the view is at once shorter, and would cut them off; the notch's shape, which
+        // springs shut, hides them instead.
+        Canvas.SetTop(_radioPanel, top + player);
+        _radioPanel.Width = _motion.Layout.Expanded.Width;
+        LayoutRoot.SizeChanged += (_, _) => _radioPanel.Width = LayoutRoot.ActualWidth > 0 ? LayoutRoot.ActualWidth : _radioPanel.Width;
+        _radioPanel.OpenChanged += (_, _) => _context.Reshape();
+    }
+
+    /// <summary>The open notch on the player's tab: its usual shape, the radio's bar under it, and its stations while shown.</summary>
+    public NotchShape OpenShape
+    {
+        get
+        {
+            var usual = _motion.Layout.Expanded;
+            return usual with { Height = usual.Height + RadioPanel.BarHeight + (_radioPanel.IsOpen ? RadioPanel.PickerHeight : 0) };
+        }
     }
 
     /// <summary>Bindings that do not depend on where layout puts things.</summary>
@@ -371,11 +418,13 @@ public sealed partial class MediaView : UserControl
         // Ambient light: anchored to the live left edge like the artwork, and always ending inside the shape,
         // so the silhouette stays pure black (seamless with the shoulders and the screen edge), mid-morph too.
         _glow.Size = new Vector2(width, (float)LayoutRoot.ActualHeight);
-        Bind("Vector2((w - n.Width) * 0.5 + gx, n.Height * 0.5 + 2)")
-            .With("w", width).With("gx", GlowCenterX)
+        // It lights the player only: the radio's bar and stations, under it, stay black.
+        float playerHeight = (float)_motion.Layout.Expanded.Height;
+        Bind("Vector2((w - n.Width) * 0.5 + gx, Min(n.Height, ph) * 0.5 + 2)")
+            .With("w", width).With("gx", GlowCenterX).With("ph", playerHeight)
             .Start(_glowBrush, "EllipseCenter");
-        Bind("Vector2(gr, Max(n.Height * 0.5 - 8, 1))")
-            .With("gr", GlowRadiusX)
+        Bind("Vector2(gr, Max(Min(n.Height, ph) * 0.5 - 8, 1))")
+            .With("gr", GlowRadiusX).With("ph", playerHeight)
             .Start(_glowBrush, "EllipseRadius");
 
         // Artwork: rides the left edge of the pill when compact and glides to its slot as the notch opens.
@@ -469,6 +518,10 @@ public sealed partial class MediaView : UserControl
         Bind($"Clamp((n.Expansion - 0.55) * 2.6, 0, 1) * Clamp(m.Timeline, 0, 1) * {TabBloom}").Start(timeline, "Opacity");
         Bind("Vector3(0, (1 - n.Progress) * -8, 0)").Start(timeline, "Translation");
 
+        var live = VisualOf(LiveRow);
+        Bind($"Clamp((n.Expansion - 0.55) * 2.6, 0, 1) * Clamp(m.Live, 0, 1) * {TabBloom}").Start(live, "Opacity");
+        Bind("Vector3(0, (1 - n.Progress) * -8, 0)").Start(live, "Translation");
+
         VisualOf(LayoutRoot).Opacity = 1;
     }
 
@@ -552,6 +605,11 @@ public sealed partial class MediaView : UserControl
     {
         switch (e.PropertyName)
         {
+            case nameof(MediaViewModel.IsLive):
+                _live.AnimateTo(ViewModel.IsLive ? 1 : 0, Motion.Fade);
+                ShowLive();
+                break;
+
             case nameof(MediaViewModel.HasMedia):
                 _present.AnimateTo(ViewModel.HasMedia ? 1 : 0, Motion.Fade);
                 ShowPresence();
@@ -593,6 +651,68 @@ public sealed partial class MediaView : UserControl
         _state.InsertScalar("KeepBack", artwork is null ? 0 : 1);
         _artworkFade.Snap(0);
         _artworkFade.AnimateTo(1, Motion.Fade);
+    }
+
+    // ── Radio ──────────────────────────────────────────────────────────────────────────────────────────────
+
+    /// <summary>
+    /// The radio's line, in the timeline's place: « En direct » with its rate while it plays (its dot beating), else where it
+    /// is (reaching the station, reconnecting, offline, paused).
+    /// </summary>
+    private void ShowLive()
+    {
+        if (_radio.Station is not { } station)
+        {
+            UpdateLivePulse();
+            return;
+        }
+
+        var stream = station.StreamFor(_radio.Quality);
+        bool track = _radio.Snapshot.Title != station.Name;
+        (string label, string detail, Color dot) = _radio.State switch
+        {
+            RadioState.Playing => (Loc.T("EN DIRECT"), (track ? station.Name + " · " : "") + $"{stream.Kbps} kbps {stream.Codec}", LiveRed),
+            RadioState.Connecting => (Loc.T("CONNEXION…"), station.Name, LiveIdle),
+            RadioState.Retrying => (Loc.T("RECONNEXION…"), Loc.T("Le flux s'est coupé, nouvel essai"), LiveAmber),
+            RadioState.Unreachable => (Loc.T("HORS LIGNE"), Loc.T("Lecture pour réessayer"), LiveIdle),
+            _ => (Loc.T("EN PAUSE"), Loc.T("Reprend en direct"), LiveIdle),
+        };
+        SetText(LiveText, label);
+        SetText(LiveDetail, detail);
+        ((SolidColorBrush)LiveDot.Fill).Color = dot;
+        UpdateLivePulse();
+    }
+
+    private static readonly Color LiveRed = Color.FromArgb(255, 255, 77, 79);
+    private static readonly Color LiveAmber = Color.FromArgb(255, 255, 200, 87);
+    private static readonly Color LiveIdle = Color.FromArgb(140, 255, 255, 255);
+
+    /// <summary>The live dot beats while the radio plays and the open player shows it; else it rests (nothing runs).</summary>
+    private void UpdateLivePulse()
+    {
+        bool pulse = ViewModel.IsLive && _radio.State == RadioState.Playing && IsLoaded && _context.IsVisible;
+        if (pulse == _livePulse)
+        {
+            return;
+        }
+
+        _livePulse = pulse;
+        var dot = VisualOf(LiveDot);
+        if (!pulse)
+        {
+            dot.StopAnimation("Opacity");
+            dot.Opacity = 1;
+            return;
+        }
+
+        var beat = _compositor.CreateScalarKeyFrameAnimation();
+        var ease = _compositor.CreateCubicBezierEasingFunction(new Vector2(0.45f, 0), new Vector2(0.55f, 1));
+        beat.InsertKeyFrame(0, 1);
+        beat.InsertKeyFrame(0.5f, 0.25f, ease);
+        beat.InsertKeyFrame(1, 1, ease);
+        beat.Duration = TimeSpan.FromMilliseconds(1600);
+        beat.IterationBehavior = AnimationIterationBehavior.Forever;
+        dot.StartAnimation("Opacity", beat);
     }
 
     // ── Lyrics ──────────────────────────────────────────────────────────────────────────────────────────────

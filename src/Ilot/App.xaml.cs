@@ -10,6 +10,7 @@ using Ilot.Modules.DropZone.Local;
 using Ilot.Modules.Media;
 using Ilot.Modules.Media.Audio;
 using Ilot.Modules.Media.Lyrics;
+using Ilot.Modules.Media.Radio;
 using Ilot.Modules.Notes;
 using Ilot.Modules.Search;
 using Ilot.Modules.Search.Everything;
@@ -124,7 +125,10 @@ public partial class App : Application
         services.AddTransient<WelcomeWindow>();
 
         // Media module (SMTC: Spotify, YouTube, VLC, Media Player…) and its live audio visualizer
-        services.AddSingleton<IMediaSessionService, MediaSessionService>();
+        services.AddSingleton<MediaSessionService>();
+        services.AddSingleton<RadioCovers>(); // The stations' covers, fetched once and kept on disk.
+        services.AddSingleton<RadioPlayer>(); // Lofi radio: nothing loaded until a station is chosen.
+        services.AddSingleton<IMediaSessionService, MediaHub>(); // The radio, or the system's session.
         services.AddSingleton<IAudioSpectrumService, AudioSpectrumService>();
         services.AddSingleton<IAudioService, AudioService>();
         services.AddSingleton<AudioDeviceMonitor>();

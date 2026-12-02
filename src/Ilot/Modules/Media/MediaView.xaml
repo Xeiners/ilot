@@ -145,6 +145,37 @@
                         Style="{StaticResource NotchTimeTextStyle}"
                         Text="−0:00" />
                 </Grid>
+
+                <!--  A broadcast (the lofi radio) has no length: « En direct » in the timeline's place.  -->
+                <StackPanel
+                    x:Name="LiveRow"
+                    Height="16"
+                    Margin="106,0,18,20"
+                    VerticalAlignment="Bottom"
+                    IsHitTestVisible="False"
+                    Orientation="Horizontal"
+                    Spacing="7">
+                    <Ellipse
+                        x:Name="LiveDot"
+                        Width="7"
+                        Height="7"
+                        VerticalAlignment="Center"
+                        Fill="#FFFF4D4F" />
+                    <TextBlock
+                        x:Name="LiveText"
+                        VerticalAlignment="Center"
+                        CharacterSpacing="60"
+                        FontSize="11"
+                        FontWeight="SemiBold"
+                        Foreground="{StaticResource NotchPrimaryTextBrush}"
+                        Text="EN DIRECT" />
+                    <TextBlock
+                        x:Name="LiveDetail"
+                        VerticalAlignment="Center"
+                        FontSize="11.5"
+                        Foreground="{StaticResource NotchSecondaryTextBrush}"
+                        TextTrimming="CharacterEllipsis" />
+                </StackPanel>
             </Grid>
 
             <!--  ── Right column: lyrics, or a large live visualizer when the track has none ──  -->

@@ -165,6 +165,42 @@ se déplie), `RowScroller` (flèches ‹ › et molette pour les rangées horizo
 ### Média — stable
 `Modules/Media/`. Sessions SMTC, visualiseur WASAPI loopback (ne tourne que pendant la lecture), paroles
 LRCLIB, volume Core Audio, carte « appareil connecté ».
+- **Radio lofi** — nouveau (1.1.3), jamais vu à l'écran. `Modules/Media/Radio/` :
+  - **Retour utilisateur (2e tour)** : « pas de dégradé, pas de background, pas d'icônes comme ça » → de vraies pochettes
+    (celles des stations), aucun fond ni icône sur les cartes et les ambiances (texte seul, l'ambiance choisie éclairée
+    comme les onglets) ; « je veux pouvoir diminuer le son » → volume de la radio ; « le chill Noël et par saison » →
+    une ambiance de saison, en tête, qui suit la date.
+  - `RadioCatalog` : 20 stations ; 5 ambiances (`Ambiances`) et 5 saisons (`Seasons`, une seule proposée : `SeasonAt`,
+    Noël du 1er décembre au 6 janvier, hiver jusqu'au 19 mars, printemps jusqu'au 20 juin, été jusqu'au 22 septembre,
+    automne ensuite), 3 stations chacune (une station peut être dans plusieurs). Chaque flux vérifié (en-têtes ICY + `MediaSource.OpenAsync`, sans lecture :
+    `scratchpad/radioprobe`). SomaFM : `https://ice{4,6,2,5}.somafm.com/{id}-{32-aac|64-aac|128-aac|256-mp3}` (4 miroirs,
+    256 kbps MP3 seulement pour groovesalad, dronezone, synphaera, bossa, sonicuniverse, christmas, deptstore, tikitime).
+    **SomaFM répond 403 sans User-Agent** (le MediaPlayer de Windows en envoie un). bigFM LoFi Focus :
+    `stream.bigfm.de/lofifocus/{aac-64|mp3-128}/radiobrowser` (son « mp3-192 » sort en 128 : la qualité Haute y est 128).
+    REYFM écarté (pas de pochette, seulement son logo). Nightwave Plaza : `radio.plaza.one/mp3_low` (96) et `/mp3` (128) ; l'Opus s'ouvre aussi mais n'est pas
+    utilisé (codec pas garanti partout). Lofi Girl / Chillhop : pas de flux officiel (YouTube seulement), exclus.
+  - `RadioPlayer` : `Windows.Media.Playback.MediaPlayer` créé au premier choix de station, libéré par la croix. Pause =
+    `Source = null` (connexion fermée) ; reprise = nouvelle connexion (le direct). Chaque flux porte un numéro dans
+    `MediaSource.CustomProperties` : les événements d'un flux remplacé sont ignorés. Échec ou blocage (15 s sans son) :
+    miroir suivant, puis essais à 2, 5, 10, 20 s, puis `Unreachable`. SMTC piloté à la main (`CommandManager` coupé :
+    sa pause prendrait la coupure pour une fin de média). Titre en cours : `somafm.com/songs/{id}.json` toutes les 30 s,
+    `api.plaza.one/status` à la fin du morceau, seulement pendant la lecture ; une réponse manquée garde ce qui est
+    affiché. Volume : `MediaPlayer.Volume` = `RadioVolume` (le volume de Windows n'est pas touché).
+  - `RadioCovers` : la pochette de chaque station (`CoverUrl` : `api.somafm.com/logos/256/{id}256.{png|jpg}`, l'image de
+    bigFM, l'icône de Nightwave Plaza), téléchargée la première fois qu'elle s'affiche, recadrée en carré 256 px JPEG
+    (`SquareAsync`, WIC ; 7 à 35 Ko) dans `%LOCALAPPDATA%\Ilot\Radio\{id}.jpg`, plus jamais retéléchargée. Nightwave
+    Plaza donne la pochette de chaque morceau (`artwork_sm_src`) : en mémoire seulement, à la place de celle de la station.
+    Test : `scratchpad/radiotest2` (les 20 pochettes, les ambiances, les dates des saisons).
+  - `MediaHub` (le `IMediaSessionService` enregistré) : la radio si elle est choisie (sauf en pause pendant qu'une autre
+    appli joue), sinon `MediaSessionService`, qui ignore désormais la session d'Ilot lui-même (`IsOwn` : id contenant
+    « Ilot »). Un son à la fois : `RadioPlayer.Started` → `PauseAsync` sur la session système ; une session système qui
+    se met à jouer → `RadioPlayer.Pause`. `MediaSnapshot.IsLive` : pas de paroles (`LyricsViewModel`), ligne « EN DIRECT »
+    à la place de la timeline (`LiveRow`, point qui bat seulement notch ouverte sur Média).
+  - `RadioPanel` : barre (50 px : radio avec sa petite pochette, qualité, débit, volume avec `Scrubber`, croix) + stations
+    (128 px : ambiances en texte, 3 cartes pochette 52 px + nom + accroche, point rouge sur celle qui joue), dans un `Canvas` sous le lecteur (sinon la vue, plus courte d'un
+    coup au repli, les couperait net). `MediaModule.OpenShape` = forme habituelle + barre (+ stations) ; la colonne du
+    lecteur garde la hauteur habituelle (158), la lueur aussi (`Min(n.Height, ph)`). Réglages : `RadioQuality`
+    (low/medium/high), `RadioStation`, `RadioMood`, `RadioVolume` (0 à 1, 0,8 par défaut).
 - **Recherche des paroles : une note par candidat** — nouveau. Avant : titre et artiste du lecteur, puis le premier
   résultat synchronisé à 5 s près (n'importe lequel si la durée n'était pas encore connue, et ce choix restait en cache).
   Maintenant `LyricsMatcher` (pur, testé hors réseau) :
@@ -1007,6 +1043,51 @@ fenêtre agrandie, ou passait derrière. `FullscreenWatcher` :
   (une app « toujours au premier plan » activée passait devant) et quand la notch réapparaît après un plein écran.
 Rien ne tourne en boucle : tout vient des événements déjà écoutés.
 
+### Menu Démarrer ouvert — la notch et le menu cohabitent (1.1.3, jamais vu à l'écran)
+Retours utilisateur : « quand j'ai le menu démarrer ouvert Ilot ne fonctionne pas », puis, après une première version
+qui rangeait le menu quand la souris arrivait sur la poignée : « Il se ferme toujours automatiquement si le menu
+démarrer de windows est ouvert » (la notch). Cause (lue, sans ouvrir le menu) : sous Windows 11, la fenêtre du menu
+(`StartMenuExperienceHost`, classe `Windows.UI.Core.CoreWindow`, titre « Démarrer ») couvre toute la zone de travail
+(1920 × 1032 chez le propriétaire) dans la bande z 6 (`ZBID_IMMERSIVE_MOGO`), au-dessus de celle des apps (1) où vit la
+notch ; aucune app ordinaire ne peut y monter (bandes réservées aux binaires Microsoft, ou `uiAccess` signé). Elle prend
+la souris partout (un clic à côté du menu le ferme). D'où trois fermetures : la notch ouverte au survol recevait une
+sortie du pointeur quand le menu arrivait dessus ; ouverte d'un clic, un clic sur elle (ou dans le menu) tombait sur la
+fenêtre du menu et comptait comme « à côté » (`ClickWatcher`) ; un clic sur le bouton Démarrer aussi. `EnumWindows` ne
+liste pas ces fenêtres immersives ; `FindWindowEx` les voit. `AttachThreadInput` vers le thread du menu est refusé
+(erreur 5, vérifié).
+`NotchWindow` (« The Start menu over the notch ») :
+- `OnForeground` (événement `ForegroundChanged` de `FullscreenWatcher`, déjà écouté) : une `CoreWindow` au premier plan
+  dont le rectangle touche la poignée (`NotchView.HandleBounds` → écran) est retenue (`_cover`). La recherche de la barre
+  des tâches (aussi une `CoreWindow`) ne touche pas le haut de l'écran : ignorée.
+- Pendant ce temps, `NotchView.PointerFromWindow` : la sortie du pointeur vue par la notch est ignorée, et un second
+  `PointerWatcher` (nouveau mode `Follow` : chaque position, la dernière seulement si elles arrivent plus vite que le
+  thread UI) donne la souris à la vue (`NotchView.PointerAt`, extrait d'`OnPointerMoved`) ; la position du moment dès
+  que le menu arrive (souris restée sur la notch). Le menu parti, suivi encore 400 ms (`UncoverDelay`, le temps qu'il
+  disparaisse), puis la notch reprend ses propres événements depuis la position du moment (`EndCover`).
+- `ClickWatcher` donne la fenêtre cliquée (racine) ; `OnClickedOutside` garde la notch engagée pour un clic dans le menu
+  (la notch comprise, sous lui), et attend 400 ms (`StartMenuDelay`) après un clic sur une barre des tâches : le menu
+  arrivé, elle reste, sinon elle se ferme.
+- Limite : un clic sur la notch pendant que le menu est ouvert va au menu (qui se ferme, Windows) ; le suivant agit.
+- **`Ctrl + Q` menu ouvert** (3e et 4e retours : « l'input est sur le menu démarrer quand je fais CTRL + Q pour ouvrir
+  la recherche en fait ça se ferme directement », puis « ça garde encore le focus de l'input sur le menu démarrer ») :
+  `TakeForeground` échouait (`SetForegroundWindow` refusé, `AttachThreadInput` refusé par le menu, erreur 5), quatre
+  essais (`RetryKeyboard`), puis `LoseKeyboard` refermait la recherche. Une entrée vide (`SendInput` d'un `INPUT_MOUSE`
+  sans mouvement, l'astuce connue pour avoir le droit au premier plan) n'a rien changé chez le propriétaire : retirée.
+  Tant que le menu est ouvert, aucune app ne lui prend le premier plan. D'où : `TakeKeyboard`, le premier plan étant une
+  surface du shell, appelle `PutStartMenuAway` : `Windowing/StartMenu.CloseAsync` presse une fois de plus le bouton
+  Démarrer de la barre des tâches (UI Automation, `AutomationId` `StartButton`, motif Toggle ; seulement s'il est
+  enfoncé, `ToggleState_On`, donc jamais pour ouvrir le menu ; hors du thread UI, ~35 ms ; lecture vérifiée, l'appui
+  jamais fait ici). Windows rend alors le premier plan à l'app d'avant le menu ; `ForegroundChanged` (avec
+  `_startMenuLeaving`, au lieu de `LoseKeyboard`) appelle `KeyboardAfterStartMenu`, qui prend le clavier comme d'habitude
+  (cette app partage son entrée). Sans nouvelles du menu après 1 s (`StartMenuGoneDelay`), essai quand même. Pas le
+  menu (la recherche de la barre des tâches, bouton non enfoncé) : chemin habituel. Les événements de premier plan des
+  fenêtres d'Ilot ne sont pas signalés (`WINEVENT_SKIPOWNPROCESS`) : `TakeForeground` appelle `OnForeground(_hwnd)`
+  lui-même. `TakeKeyboard` ne retient jamais le menu comme propriétaire du clavier (le lui rendre le rouvrirait) mais
+  `_lastApp`, la dernière app au premier plan hors surfaces du shell et hors notch.
+  **Vu chez le propriétaire** : `Ctrl + Q` menu ouvert, le menu se range et la recherche prend le clavier (« PARFAIT »).
+**À voir à l'écran** : la notch qui reste ouverte à l'arrivée du menu, le survol par-dessus le menu, le clic sur le
+bouton Démarrer avec la notch engagée.
+
 ### Menu de la notch, double-clic
 Le double-clic n'épingle plus la notch (`NotchView.OnDoubleTapped` et `NotchController.OnDoubleTapped` retirés) : on
 l'épinglait sans le vouloir. « Garder ouverte » reste dans le clic droit. Nouveau dans ce menu : « Paroles dans la barre
@@ -1503,6 +1584,12 @@ Mesuré chez l'utilisateur (liste des processus, lecture seule) : Ilot 291 Mo pr
 
 Ces fonctions compilent et ont été raisonnées, mais n'ont pas (ou peu) été vues tourner :
 
+0. **Radio lofi** (1.1.3) : le son lui-même (les flux n'ont été qu'ouverts, jamais joués), la session Windows
+   d'Ilot (touches média ; vérifier qu'`IsOwn` la reconnaît, sinon la radio s'afficherait en double), la notch qui
+   s'allonge et se replie, le point « EN DIRECT », la pause des autres lecteurs.
+   **Menu Démarrer ouvert** (1.1.3) : la notch reste ouverte quand le menu arrive (survol ou clic), s'ouvre au survol
+   par-dessus le menu (`PointerWatcher.Follow`), ne se ferme pas sur un clic dans le menu ni sur le bouton Démarrer.
+   (`Ctrl + Q` menu ouvert : vu, marche.)
 1. **Redimensionnement de la bulle des notes** (dernier ajout) : poignées, curseur, limites, mémorisation de la
    taille, région de la fenêtre pendant le geste.
 2. **Animation « goutte »** (col, congés, rebond) : réglages dans `Motion.Drip` / `Motion.Absorb` et
@@ -1729,7 +1816,8 @@ Ces fonctions compilent et ont été raisonnées, mais n'ont pas (ou peu) été 
 
 | Emplacement | Contenu |
 |---|---|
-| `%LOCALAPPDATA%\Ilot\settings.json` | Réglages (`AppSettings`, écrits en différé ; `Welcomed` : l'accueil du premier lancement est fait) |
+| `%LOCALAPPDATA%\Ilot\settings.json` | Réglages (`AppSettings`, écrits en différé ; `Welcomed` : l'accueil du premier lancement est fait ; `RadioQuality`, `RadioStation`, `RadioMood`, `RadioVolume` : la radio lofi) |
+| `%LOCALAPPDATA%\Ilot\Radio\` | Pochettes des stations de la radio lofi (256 px, téléchargées une fois) |
 | `%LOCALAPPDATA%\Ilot\clipboard.json`, `clipboard\` | Historique du presse-papier et images |
 | `%LOCALAPPDATA%\Ilot\UploadsQueue\` | Envois en attente (reprennent au lancement) |
 | `%LOCALAPPDATA%\Ilot\LocalChat\` | Images temporaires du chat Wi-Fi local (supprimées à l'arrêt du partage) |

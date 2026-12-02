@@ -24,6 +24,45 @@ public sealed class AppSettings : ObservableObject
     private double _lyricsTaskbarWidth = 300;
     private string _lyricsTaskbarScreen = "";
     private bool _hidePlayerInNotch;
+    private string _radioQuality = RadioMedium;
+    private string _radioStation = "";
+    private string _radioMood = "";
+    private double _radioVolume = 0.8;
+
+    /// <summary>The lofi radio's streams: the smallest (<see cref="RadioLow"/>), the usual, or the best each station offers.</summary>
+    public const string RadioLow = "low";
+
+    public const string RadioMedium = "medium";
+
+    public const string RadioHigh = "high";
+
+    /// <summary>The lofi radio's quality (see <see cref="RadioLow"/>): changed beside the stations, heard at once.</summary>
+    public string RadioQuality
+    {
+        get => _radioQuality;
+        set => SetProperty(ref _radioQuality, value is RadioLow or RadioHigh ? value : RadioMedium);
+    }
+
+    /// <summary>The last station played (its id in the radio's catalogue): shown first next time.</summary>
+    public string RadioStation
+    {
+        get => _radioStation;
+        set => SetProperty(ref _radioStation, value ?? "");
+    }
+
+    /// <summary>The mood last looked at in the radio's list (its id).</summary>
+    public string RadioMood
+    {
+        get => _radioMood;
+        set => SetProperty(ref _radioMood, value ?? "");
+    }
+
+    /// <summary>The lofi radio's own volume (0 to 1), under the system's: set beside the stations.</summary>
+    public double RadioVolume
+    {
+        get => _radioVolume;
+        set => SetProperty(ref _radioVolume, double.IsNaN(value) ? 0.8 : Math.Clamp(Math.Round(value, 2), 0, 1));
+    }
 
     /// <summary>
     /// While the taskbar shows the track (its sung line, its artwork: <see cref="LyricsInTaskbar"/>), the closed notch leaves

@@ -117,6 +117,10 @@ public sealed class SettingsStore : IDisposable
                 settings.AssistantActions = stored.AssistantActions;
                 settings.AssistantRunCommandsDirectly = stored.AssistantRunCommandsDirectly;
                 settings.AssistantAllowed = stored.AssistantAllowed ?? [];
+                settings.RadioQuality = stored.RadioQuality;
+                settings.RadioStation = stored.RadioStation ?? "";
+                settings.RadioMood = stored.RadioMood ?? "";
+                settings.RadioVolume = stored.RadioVolume;
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
@@ -152,7 +156,8 @@ public sealed class SettingsStore : IDisposable
                 Settings.CourseWindowBounds, Settings.CourseWindowOnTop, Settings.NoteWindowBounds, Settings.NoteWindowOnTop,
                 Settings.LyricsPlace, Settings.LyricsTaskbarWidth, Settings.StudySection, Settings.StayOpenAfterClick,
                 Settings.HidePlayerInNotch, Settings.AutoUpdate, Settings.BoostOn, new Dictionary<string, double>(Settings.BoostLevels),
-                Settings.LyricsTaskbarScreen, Settings.AssistantActions, Settings.AssistantRunCommandsDirectly, [.. Settings.AssistantAllowed]);
+                Settings.LyricsTaskbarScreen, Settings.AssistantActions, Settings.AssistantRunCommandsDirectly, [.. Settings.AssistantAllowed],
+                Settings.RadioQuality, Settings.RadioStation, Settings.RadioMood, Settings.RadioVolume);
             File.WriteAllText(FilePath, JsonSerializer.Serialize(stored, Json));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -230,5 +235,9 @@ public sealed class SettingsStore : IDisposable
         string? LyricsTaskbarScreen = "",
         bool AssistantActions = true,
         bool AssistantRunCommandsDirectly = false,
-        List<string>? AssistantAllowed = null);
+        List<string>? AssistantAllowed = null,
+        string RadioQuality = AppSettings.RadioMedium,
+        string? RadioStation = "",
+        string? RadioMood = "",
+        double RadioVolume = 0.8);
 }

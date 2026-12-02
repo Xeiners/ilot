@@ -62,6 +62,9 @@ public sealed class MediaSessionService : IMediaSessionService, IDisposable
 
     public Task<bool> TogglePlayPauseAsync() => SendAsync(session => session.TryTogglePlayPauseAsync());
 
+    /// <summary>Pauses the player (if it plays): the radio starting, the music it would cover.</summary>
+    public Task<bool> PauseAsync() => SendAsync(session => session.TryPauseAsync());
+
     public Task<bool> SkipNextAsync() => SendAsync(session => session.TrySkipNextAsync());
 
     public Task<bool> SkipPreviousAsync() => SendAsync(session => session.TrySkipPreviousAsync());
@@ -115,9 +118,14 @@ public sealed class MediaSessionService : IMediaSessionService, IDisposable
         try
         {
             session = _manager.GetCurrentSession();
+            if (session is not null && IsOwn(session))
+            {
+                session = null; // The radio: shown by itself (see MediaHub).
+            }
+
             if (session is null || !IsPlaying(session))
             {
-                var sessions = _manager.GetSessions();
+                var sessions = _manager.GetSessions().Where(other => !IsOwn(other)).ToList();
                 session = sessions.FirstOrDefault(IsPlaying) ?? session ?? sessions.FirstOrDefault();
             }
         }
@@ -313,6 +321,23 @@ public sealed class MediaSessionService : IMediaSessionService, IDisposable
         return duration <= TimeSpan.Zero
             ? MediaTimeline.None
             : new MediaTimeline(timeline.Position - timeline.StartTime, duration, timeline.LastUpdatedTime, playback?.PlaybackRate ?? 1.0);
+    }
+
+    // This app's name, as Windows would tell it in a session's id ("Ilot.exe", or the id it runs under).
+    private static readonly string OwnName = Path.GetFileNameWithoutExtension(Environment.ProcessPath) ?? "Ilot";
+
+    /// <summary>Ilot's own session: the lofi radio (see Radio.RadioPlayer), which the notch shows from the radio itself.</summary>
+    private static bool IsOwn(GlobalSystemMediaTransportControlsSession session)
+    {
+        try
+        {
+            string id = session.SourceAppUserModelId ?? "";
+            return id.Contains(OwnName, StringComparison.OrdinalIgnoreCase) || id.Contains("Ilot", StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception)
+        {
+            return false;
+        }
     }
 
     private static bool IsPlaying(GlobalSystemMediaTransportControlsSession session)

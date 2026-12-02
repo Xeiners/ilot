@@ -77,6 +77,11 @@ public sealed class MediaViewModel : ObservableObject
 
     public bool HasMedia { get => _hasMedia; private set => SetProperty(ref _hasMedia, value); }
 
+    private bool _isLive;
+
+    /// <summary>A live broadcast (the lofi radio): no timeline, the « En direct » line instead.</summary>
+    public bool IsLive { get => _isLive; private set => SetProperty(ref _isLive, value); }
+
     public bool IsPlaying { get => _isPlaying; private set => SetProperty(ref _isPlaying, value); }
 
     public MediaTimeline Timeline { get => _timeline; private set => SetProperty(ref _timeline, value); }
@@ -135,6 +140,7 @@ public sealed class MediaViewModel : ObservableObject
         TrackId = trackId;
         SourceAppId = hasMedia ? snapshot.SourceAppId ?? "" : "";
         HasMedia = hasMedia;
+        IsLive = hasMedia && snapshot.IsLive;
         IsPlaying = hasMedia && snapshot.IsPlaying;
         CanPlayPause = hasMedia && snapshot.CanPlayPause;
         CanSkipNext = hasMedia && snapshot.CanSkipNext;

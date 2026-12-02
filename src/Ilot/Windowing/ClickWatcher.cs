@@ -16,7 +16,7 @@ internal sealed class ClickWatcher : IDisposable
     private readonly nint _window;
     private readonly NativeMethods.LowLevelMouseProc _callback; // Kept alive: native code holds a pointer to it.
     private nint _hook;
-    private Action? _outside;
+    private Action<nint>? _outside;
 
     public ClickWatcher(DispatcherQueue dispatcher, nint window)
     {
@@ -25,8 +25,11 @@ internal sealed class ClickWatcher : IDisposable
         _callback = OnMouse;
     }
 
-    /// <summary>Calls <paramref name="outside"/> once, on the UI thread, at the first button pressed outside the window.</summary>
-    public void Watch(Action outside)
+    /// <summary>
+    /// Calls <paramref name="outside"/> once, on the UI thread, at the first button pressed outside the window, with the
+    /// window pressed (top-level; 0 if none).
+    /// </summary>
+    public void Watch(Action<nint> outside)
     {
         _outside = outside;
         if (_hook == 0)
@@ -68,13 +71,14 @@ internal sealed class ClickWatcher : IDisposable
 
     private void Pressed(NativeMethods.Point point)
     {
-        if (_outside is not { } outside || IsOurs(NativeMethods.WindowFromPoint(point)))
+        nint pressed = NativeMethods.WindowFromPoint(point);
+        if (_outside is not { } outside || IsOurs(pressed))
         {
             return;
         }
 
         Stop();
-        outside();
+        outside(pressed == 0 ? 0 : NativeMethods.GetAncestor(pressed, NativeMethods.GA_ROOT));
     }
 
     /// <summary>The window (where it takes the mouse: its region), or one of this app's popups (a menu, a drop-down).</summary>

@@ -96,9 +96,35 @@ Fonctionnalités :
   elle « respire » (anticipation), puis s'ouvre après 120 ms
   d'intention, pour qu'un simple passage de la souris en haut de l'écran ne déclenche rien. Une carte passagère ou
   une question (fichier reçu : Accepter / Refuser) se survole et se clique normalement.
+- **Menu Démarrer ouvert** : le menu et la notch cohabitent, aucun ne ferme l'autre. Windows pose le menu sur tout
+  l'écran (sauf la barre des tâches), dans une couche au-dessus de toutes les apps où aucune ne peut aller : la notch
+  reste visible à travers mais ne reçoit plus la souris. Tant qu'il est ouvert (et seulement alors), Ilot suit la
+  souris lui-même : la notch s'ouvre au survol et reste ouverte tant que la souris est dessus, comme d'habitude. Ouverte
+  d'un clic, elle reste ouverte quand on ouvre le menu (bouton Démarrer ou touche Windows) et quand on clique dedans. Un
+  clic sur la notch pendant que le menu est ouvert le ferme d'abord (Windows le prend), le suivant agit dans la notch.
+  Les raccourcis qui font écrire (`Ctrl + Q` pour la recherche…) marchent aussi menu ouvert : tant qu'il l'est, Windows
+  ne laisse aucune app lui prendre le clavier, alors Ilot le range d'abord (son bouton Démarrer pressé une fois de plus,
+  par l'accessibilité de Windows, seulement s'il est ouvert), puis la recherche prend le clavier ; une fois finie, il
+  revient à l'app d'avant le menu. Avant, la recherche se refermait aussitôt, le clavier restant au menu.
 - **Visualiseur audio en temps réel** : les barres réagissent aux fréquences du son réellement joué (24 bandes,
   des basses aux aigus) : 6 barres sur la pilule et au bout du titre, 24 dans la colonne droite quand le morceau
   n'a pas de paroles ; la lueur ambiante respire au rythme des basses.
+- **Radio lofi** : une barre sous le lecteur (l'onglet Média est un peu plus haut). « Radio lofi » ouvre les stations
+  (la notch s'allonge vers le bas) : **la saison du moment en premier** (Noël du 1er décembre au 6 janvier, puis Hiver,
+  Printemps, Été, Automne : elle change toute seule avec la date ; Noël = Christmas Lounge, le chill de Noël), puis
+  5 ambiances (Lofi, Chill, Focus, Nuit, Café), 3 stations chacune, **avec leurs vraies pochettes** (celles des
+  stations : SomaFM, bigFM LoFi Focus, Nightwave Plaza), téléchargées une fois puis gardées. Gratuites, sans pub. Un
+  clic joue la station et replie la liste. **Qualité** à côté, en trois segments : Basse (32 à 96 kbps, environ 14 à
+  43 Mo par heure), Moyenne (64 à 128 kbps, par défaut), Haute (128 à 256 kbps) ; le débit réel et les Mo par heure
+  de la station sont affichés juste à côté, et changer de qualité s'entend tout de suite. **Volume de la radio** à
+  côté (glisser la barre ; le haut-parleur coupe et rétablit), sans toucher au volume de Windows. **Toujours en
+  direct** : la pause coupe la connexion (plus un octet), la reprise rejoint l'émission là où elle en est. Le lecteur
+  l'affiche comme une musique : titre du morceau en cours quand la station le donne (SomaFM, Nightwave Plaza, qui
+  donne aussi la pochette de chaque morceau), pochette de la station sinon, « EN DIRECT » à la place de la timeline
+  (point rouge qui bat), suivant/précédent changent de station dans l'ambiance, les touches média du clavier marchent.
+  Un seul son à la fois : lancer la radio met en pause la musique qui joue, une musique lancée ailleurs met la radio en
+  pause. Coupure réseau : serveur miroir suivant, puis nouvel essai (2, 5, 10, 20 s), puis « HORS LIGNE ». La croix
+  range la radio. Rien n'est chargé tant qu'aucune station n'est choisie.
 - **Timeline** : temps écoulé, temps restant et un scrubber interactif. Au survol la barre s'épaissit et une
   poignée apparaît ; glisser pour naviguer dans le morceau, avec aperçu du temps en direct.
 - **Paroles synchronisées**, affichées quand le morceau en a (bouton bulle au bout de la barre d'onglets pour
@@ -613,7 +639,10 @@ src/Ilot/
 │   ├── Audio/                 Visualiseur : capture loopback (NAudio), FFT, bandes de fréquences ; volume système (AudioService),
 │   │                          appareils audio (AudioDeviceMonitor), changements de volume (VolumeWatcher)
 │   ├── AudioPopupView         La carte « Connecté » d'un nouvel appareil audio
-│   └── Lyrics/                Paroles : service LRCLIB + cache, parseur LRC, synchro, panneau animé
+│   ├── Lyrics/                Paroles : service LRCLIB + cache, parseur LRC, synchro, panneau animé
+│   ├── Radio/                 Radio lofi : catalogue (stations, saisons, qualités), pochettes, lecteur (MediaPlayer de
+│   │                          Windows), barre et stations
+│   └── MediaHub.cs            Ce que montre le lecteur : la radio, ou la session multimédia de Windows
 ├── Modules/Clipboard/         Le gestionnaire de presse-papier ; ClipboardPreview (l'aperçu qui retouche) et
 │                              ImagePixels (les pixels d'une image retouchée : crayon, rognage, PNG)
 │   ├── ClipboardMonitor.cs    Notifications de Windows (AddClipboardFormatListener), sans scrutation

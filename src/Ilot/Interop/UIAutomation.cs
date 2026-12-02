@@ -3,7 +3,7 @@ using System.Runtime.InteropServices;
 namespace Ilot.Interop;
 
 // UI Automation, just what reading the taskbar takes: its elements (the taskbar of Windows 11 is XAML, its buttons are no
-// windows), their kind and where they are. Each interface lists its methods in their vtable order; those not used are
+// windows), their kind and where they are; and its Start button, pressed again to put the Start menu away. Each interface lists its methods in their vtable order; those not used are
 // placeholders that only keep the slots.
 
 /// <summary>The UI Automation client (CUIAutomation).</summary>
@@ -55,6 +55,21 @@ internal interface IUIAutomation
     void CreateCacheRequest();
 
     IUIAutomationCondition CreateTrueCondition();
+
+    void CreateFalseCondition();
+
+    IUIAutomationCondition CreatePropertyCondition(int propertyId, [MarshalAs(UnmanagedType.Struct)] object value);
+}
+
+/// <summary>A button that stays pressed or not (the taskbar's Start button: pressed while the Start menu is open).</summary>
+[ComImport]
+[Guid("94CF8058-9B8D-4AB9-8BFD-4CD0A33C8C70")]
+[InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+internal interface IUIAutomationTogglePattern
+{
+    void Toggle();
+
+    int CurrentToggleState();
 }
 
 [ComImport]
@@ -83,7 +98,7 @@ internal interface IUIAutomationElement
 
     void GetRuntimeId();
 
-    void FindFirst();
+    IUIAutomationElement? FindFirst(int scope, IUIAutomationCondition condition);
 
     IUIAutomationElementArray FindAll(int scope, IUIAutomationCondition condition);
 
@@ -105,7 +120,8 @@ internal interface IUIAutomationElement
 
     void GetCachedPatternAs();
 
-    void GetCurrentPattern();
+    [return: MarshalAs(UnmanagedType.IUnknown)]
+    object? GetCurrentPattern(int patternId);
 
     void GetCachedPattern();
 

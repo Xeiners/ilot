@@ -318,6 +318,12 @@ public sealed partial class NotchView : UserControl
     public IReadOnlyList<Rect> SideInputBounds { get; private set; } = [];
 
     /// <summary>
+    /// Where the closed notch opens under the pointer: its handle's spot, at the top of the screen (logical pixels, in the
+    /// window). Inside the open notch too: a window over it is over the notch.
+    /// </summary>
+    public Rect HandleBounds => _layout.InputBoundsFor(NotchPhase.Collapsed, handle: true);
+
+    /// <summary>
     /// Closed and left alone: nothing typed, shown (a question, a card, a bubble), dragged or held, the pointer not on
     /// it. Free to go to another screen.
     /// </summary>
@@ -1850,7 +1856,25 @@ public sealed partial class NotchView : UserControl
 
     private void OnPointerMoved(object sender, PointerRoutedEventArgs e)
     {
-        var position = e.GetCurrentPoint(Root).Position;
+        PointerAt(e.GetCurrentPoint(Root).Position);
+        if (Buddy.IsAttentive)
+        {
+            Buddy.LookAt(e.GetCurrentPoint(Buddy).Position);
+        }
+    }
+
+    /// <summary>
+    /// The window tells where the pointer is (<see cref="PointerAt"/>): the Start menu lies over the notch and takes the
+    /// mouse, the notch gets none, and the pointer leaving its window says nothing (the menu came over it).
+    /// </summary>
+    public bool PointerFromWindow { get; set; }
+
+    /// <summary>
+    /// The pointer is at <paramref name="position"/> (logical pixels, in the window): from the notch's own pointer events,
+    /// or told by the window (see <see cref="PointerFromWindow"/>).
+    /// </summary>
+    public void PointerAt(Point position)
+    {
         var bounds = _pointerInside ? Inflate(_hoverBounds, HoverHysteresis) : _hoverBounds;
         bool inside = bounds.Contains(position) || _sideHover.Any(side => side.Contains(position));
         if (!inside && _peekBounds.Contains(position))
@@ -1859,15 +1883,16 @@ public sealed partial class NotchView : UserControl
         }
 
         SetPointerInside(inside);
-        if (Buddy.IsAttentive)
-        {
-            Buddy.LookAt(e.GetCurrentPoint(Buddy).Position);
-        }
     }
 
     // While peeking, the window lets go of the mouse over the pill: leaving it is the window's to tell (OnPeekLeft).
     private void OnPointerExited(object sender, PointerRoutedEventArgs e)
     {
+        if (PointerFromWindow)
+        {
+            return;
+        }
+
         SetPointerInside(false);
         Buddy.LookAt(null);
     }

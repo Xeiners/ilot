@@ -121,7 +121,7 @@ public sealed class LyricsViewModel : ObservableObject
 
     private async void OnSnapshot(MediaSnapshot snapshot)
     {
-        string key = snapshot.HasSession && snapshot.Title.Length > 0 ? $"{snapshot.Artist}\u001F{snapshot.Title}" : "";
+        string key = snapshot.HasSession && !snapshot.IsLive && snapshot.Title.Length > 0 ? $"{snapshot.Artist}\u001F{snapshot.Title}" : "";
         bool timed = snapshot.Timeline.Duration > TimeSpan.Zero;
         if (key == _trackKey)
         {
