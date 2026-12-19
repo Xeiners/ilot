@@ -12,16 +12,31 @@ namespace Ilot.Quick;
 /// An app in the volume mixer: its sound sessions on the default output (a browser has several: they go together), its
 /// name and its program (for its icon), and its volume and mute, set on all of them.
 /// </summary>
+/// <remarks>
+/// What it shows was read with it, off the UI thread (see <see cref="VolumeMixer"/>); a change is shown at once and made on
+/// the mixer's own worker, a slider's many moves gathered into the latest one: Windows' audio never holds the notch up.
+/// </remarks>
 public sealed class MixerApp
 {
+    private readonly VolumeMixer _mixer;
     private readonly List<AudioSessionControl> _sessions;
+    private readonly object _gate = new();
+    private double _volume;
+    private bool _muted;
+    private bool _volumeQueued;
+    private bool _muteQueued;
+    private bool _released;
 
-    internal MixerApp(string name, string? program, bool system, List<AudioSessionControl> sessions)
+    internal MixerApp(VolumeMixer mixer, string name, string? program, bool system, List<AudioSessionControl> sessions)
     {
+        _mixer = mixer;
         Name = name;
         Program = program;
         IsSystem = system;
         _sessions = sessions;
+        IsPlaying = sessions.Any(session => Safe(() => session.State == AudioSessionState.AudioSessionStateActive));
+        _volume = sessions.Max(session => Safe(() => session.SimpleAudioVolume.Volume));
+        _muted = sessions.All(session => Safe(() => session.SimpleAudioVolume.Mute));
     }
 
     public string Name { get; }
@@ -35,39 +50,113 @@ public sealed class MixerApp
     /// <summary>The system's sounds (notifications…), not an app's.</summary>
     public bool IsSystem { get; }
 
-    /// <summary>Playing now (one of its sessions, at least).</summary>
-    public bool IsPlaying => _sessions.Any(session => Safe(() => session.State == AudioSessionState.AudioSessionStateActive));
+    /// <summary>Playing when the mixer opened (one of its sessions, at least).</summary>
+    public bool IsPlaying { get; }
 
-    /// <summary>Its volume (0 to 1): the loudest of its sessions, and the same for all when set.</summary>
+    /// <summary>Its volume (0 to 1): the loudest of its sessions when read, and the same for all when set.</summary>
     public double Volume
     {
-        get => _sessions.Max(session => Safe(() => session.SimpleAudioVolume.Volume));
+        get
+        {
+            lock (_gate)
+            {
+                return _volume;
+            }
+        }
         set
         {
-            foreach (var session in _sessions)
+            lock (_gate)
             {
-                Safe(() => session.SimpleAudioVolume.Volume = (float)Math.Clamp(value, 0, 1));
+                _volume = Math.Clamp(value, 0, 1);
+                if (_volumeQueued)
+                {
+                    return; // Not made yet: it will take this one.
+                }
+
+                _volumeQueued = true;
             }
+
+            _mixer.Queue(ApplyVolume);
         }
     }
 
     public bool IsMuted
     {
-        get => _sessions.All(session => Safe(() => session.SimpleAudioVolume.Mute));
+        get
+        {
+            lock (_gate)
+            {
+                return _muted;
+            }
+        }
         set
         {
-            foreach (var session in _sessions)
+            lock (_gate)
             {
-                Safe(() => session.SimpleAudioVolume.Mute = value);
+                _muted = value;
+                if (_muteQueued)
+                {
+                    return;
+                }
+
+                _muteQueued = true;
             }
+
+            _mixer.Queue(ApplyMute);
         }
     }
 
+    /// <summary>On the mixer's worker, like everything that touches the sessions.</summary>
     internal void Release()
     {
+        lock (_gate)
+        {
+            _released = true;
+        }
+
         foreach (var session in _sessions)
         {
             session.Dispose();
+        }
+    }
+
+    private void ApplyVolume()
+    {
+        float volume;
+        lock (_gate)
+        {
+            _volumeQueued = false;
+            if (_released)
+            {
+                return;
+            }
+
+            volume = (float)_volume;
+        }
+
+        foreach (var session in _sessions)
+        {
+            Safe(() => session.SimpleAudioVolume.Volume = volume);
+        }
+    }
+
+    private void ApplyMute()
+    {
+        bool muted;
+        lock (_gate)
+        {
+            _muteQueued = false;
+            if (_released)
+            {
+                return;
+            }
+
+            muted = _muted;
+        }
+
+        foreach (var session in _sessions)
+        {
+            Safe(() => session.SimpleAudioVolume.Mute = muted);
         }
     }
 
@@ -78,7 +167,7 @@ public sealed class MixerApp
         {
             return read();
         }
-        catch (COMException)
+        catch (Exception ex) when (ex is COMException or InvalidComObjectException)
         {
             return default!;
         }
@@ -90,7 +179,7 @@ public sealed class MixerApp
         {
             write();
         }
-        catch (COMException)
+        catch (Exception ex) when (ex is COMException or InvalidComObjectException)
         {
         }
     }
@@ -100,16 +189,53 @@ public sealed class MixerApp
 /// The apps making sound on the default output, as Windows' volume mixer has them: read when the mixer opens (nothing is
 /// followed meanwhile), let go of when it closes.
 /// </summary>
+/// <remarks>
+/// Windows' audio answers slowly at times (a few hundred milliseconds when its service is busy, more): it is only ever
+/// asked on a worker of the thread pool, one thing after another (<see cref="Queue"/>), never on the UI thread.
+/// </remarks>
 public sealed class VolumeMixer : IDisposable
 {
+    private readonly object _gate = new();
+    private Task _work = Task.CompletedTask;
     private MMDeviceEnumerator? _devices;
     private MMDevice? _device;
     private List<MixerApp> _apps = [];
 
     /// <summary>The apps now: the system's sounds first, then those playing, then the others, by name.</summary>
-    public IReadOnlyList<MixerApp> Read()
+    public Task<IReadOnlyList<MixerApp>> ReadAsync()
     {
-        Release();
+        var done = new TaskCompletionSource<IReadOnlyList<MixerApp>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Queue(() => done.TrySetResult(Read()));
+        return done.Task;
+    }
+
+    /// <summary>The mixer closed: its sessions and the output are let go of.</summary>
+    public void Release() => Queue(ReleaseAll);
+
+    public void Dispose() => Release();
+
+    /// <summary>Some work on Windows' audio, after what was asked before it, off the UI thread.</summary>
+    internal void Queue(Action work)
+    {
+        lock (_gate)
+        {
+            _work = _work.ContinueWith(_ =>
+            {
+                try
+                {
+                    work();
+                }
+                catch (Exception ex) when (ex is COMException or InvalidComObjectException or InvalidOperationException or ArgumentException)
+                {
+                    Debug.WriteLine($"[Mixer] {ex.Message}");
+                }
+            }, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
+        }
+    }
+
+    private IReadOnlyList<MixerApp> Read()
+    {
+        ReleaseAll();
         try
         {
             _devices = new MMDeviceEnumerator();
@@ -138,7 +264,7 @@ public sealed class VolumeMixer : IDisposable
                 group.Sessions.Add(session);
             }
 
-            _apps = [.. groups.Values.Select(group => new MixerApp(group.Name, group.Program, group.System, group.Sessions))];
+            _apps = [.. groups.Values.Select(group => new MixerApp(this, group.Name, group.Program, group.System, group.Sessions))];
         }
         catch (COMException ex)
         {
@@ -151,8 +277,7 @@ public sealed class VolumeMixer : IDisposable
             .ThenBy(app => app.Name, StringComparer.CurrentCultureIgnoreCase)];
     }
 
-    /// <summary>The mixer closed: its sessions and the output are let go of.</summary>
-    public void Release()
+    private void ReleaseAll()
     {
         foreach (var app in _apps)
         {
@@ -165,8 +290,6 @@ public sealed class VolumeMixer : IDisposable
         _devices?.Dispose();
         _devices = null;
     }
-
-    public void Dispose() => Release();
 
     /// <summary>A session's app: what groups it (its program), its name, its program's path, whether it is the system's.</summary>
     private static (string Key, string Name, string? Program, bool System) Describe(AudioSessionControl session)

@@ -108,7 +108,8 @@ Fonctionnalités :
   revient à l'app d'avant le menu. Avant, la recherche se refermait aussitôt, le clavier restant au menu.
 - **Visualiseur audio en temps réel** : les barres réagissent aux fréquences du son réellement joué (24 bandes,
   des basses aux aigus) : 6 barres sur la pilule et au bout du titre, 24 dans la colonne droite quand le morceau
-  n'a pas de paroles ; la lueur ambiante respire au rythme des basses.
+  n'a pas de paroles ; la lueur ambiante respire au rythme des basses. Léger : environ 30 images par seconde notch
+  fermée, 60 ouverte sur le lecteur, et les 24 bandes ne bougent que quand elles se voient.
 - **Radio lofi** : une barre sous le lecteur (l'onglet Média est un peu plus haut). « Radio lofi » ouvre les stations
   (la notch s'allonge vers le bas) : **la saison du moment en premier** (Noël du 1er décembre au 6 janvier, puis Hiver,
   Printemps, Été, Automne : elle change toute seule avec la date ; Noël = Christmas Lounge, le chill de Noël), puis
@@ -505,6 +506,7 @@ Fonctionnalités :
   Un clic droit sur le volume ouvre dessous un **mélangeur de volume** : chaque application qui fait du son (et les
   sons système), son icône (un clic coupe ou rétablit son son), son nom, un curseur fin de la couleur de la mascotte
   (glisser, cliquer, molette) et son pourcentage. Un nouveau clic droit le ferme, il se ferme aussi avec la notch.
+  Windows est interrogé à l'écart de l'affichage : ouvrir le mélangeur ou glisser un curseur ne fige plus la notch.
   En bas, le **booster** : son interrupteur allumé, les curseurs des applis vont jusqu'à **300 %** (un repère à 100 %,
   légèrement aimanté ; le pourcentage d'une appli boostée prend la couleur de la mascotte). Rien à installer : Windows
   baisse l'appli à 0,1 % et Ilot rejoue son son, intact, aussi fort que demandé (un limiteur évite la saturation, environ
@@ -723,8 +725,12 @@ src/Ilot/
 ## Comment c'est animé
 
 Le mouvement tourne sur le **thread du compositeur** : zéro layout et zéro travail par image sur le thread UI.
-Seul le visualiseur, et seulement pendant la lecture, pousse les niveaux audio à chaque image. Sans musique, le
-CPU reste à ~0 %.
+Seul le visualiseur, et seulement pendant la lecture, pousse les niveaux audio : environ 30 fois par seconde notch
+fermée, 60 ouverte sur le lecteur (jamais au rythme de l'écran, 144 Hz et plus), et seulement les niveaux qui ont
+bougé. Sans musique, le CPU reste à ~0 %. Une animation longue (la barre de progression du morceau, l'anneau du
+Pomodoro) ne tourne que quand elle se voit : tant qu'une animation tourne, le compositeur redessine chaque image.
+Le karaoké et le défilement des paroles avancent au même battement que le visualiseur (`FramePace`, 30 images par
+seconde) : la notch entière est redessinée 30 fois par seconde pendant la musique, pas 144.
 
 1. **Un état partagé.** `NotchMotion` porte un `CompositionPropertySet` (`n`) : `Width`, `Height`, `Radius`
    (la forme) et `Expansion` (la révélation du contenu). Chaque visuel y est lié par une `ExpressionAnimation` :

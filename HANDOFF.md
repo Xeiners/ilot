@@ -165,6 +165,43 @@ se déplie), `RowScroller` (flèches ‹ › et molette pour les rangées horizo
 ### Média — stable
 `Modules/Media/`. Sessions SMTC, visualiseur WASAPI loopback (ne tourne que pendant la lecture), paroles
 LRCLIB, volume Core Audio, carte « appareil connecté ».
+- **Visualiseur cadencé (1.1.4, mesuré chez le propriétaire : ~9-11 % → ~1-2 % en Debug)** : il consommait ~9 % du CPU total (un
+  cœur entier : thread UI et thread de rendu à ~45 % chacun, mesuré sur Ilot lancé depuis 31 h, musique en cours,
+  écran 144 Hz). Cause : `CompositionTarget.Rendering` poussait 31 niveaux à chaque image de l'écran (144/s) dans
+  `_state` (`m`), ce qui réévaluait aussi toutes les liaisons du lecteur. Désormais : minuterie `_frames`
+  (`PillFrame` 33 ms fermée, `OpenFrame` 16 ms ouverte sur le lecteur, revue à `ExpandedChanged` /
+  `SelectionChanged`), niveaux dans leur propre jeu `_sound` (`a` dans les expressions : barres, lueur `a.Bass`,
+  mascotte via `ShareBeat`), les 24 bandes envoyées seulement quand `IsVisible`, et `Send` saute ce qui a bougé de
+  moins de `Unseen` (0,004). Mémoire : Ilot seul ~350 Mo de RAM réelle après 31 h (le groupe du Gestionnaire des
+  tâches compte aussi les apps lancées depuis Ilot : Everything, VS Code…) ; pas de fuite identifiée, à remesurer.
+  Mesuré ensuite (build Debug, `dotnet run`) : ~4 %, le thread UI presque au repos mais le thread de rendu à ~25 % d'un
+  cœur en continu. **Règle** : tant qu'une animation du compositeur tourne, il dessine chaque image de l'écran, visible ou
+  non. Deux animations longues tournaient cachées : la barre de progression du lecteur (`Scrubber`, un glissement sur
+  toute la durée du morceau) et l'anneau du Pomodoro (toute la phase). Elles ne glissent plus que si `IsVisible`
+  (`UpdateTimeline` et `ShowRing` rappelés à `ExpandedChanged` / `SelectionChanged`). Toujours ~4 à 6 % ensuite
+  (musique, paroles dans la barre des tâches, GPU 3D d'Ilot ~2,8 % en continu) : le karaoké (`Fill`) et le défilement
+  (`Scroll`) de la ligne chantée étaient des animations sur toute la ligne, donc tout le morceau à 144 images/s.
+  **`Composition/FramePace`** : une seule horloge pour ce qui bouge image par image depuis le thread UI (30/s,
+  `Pacer.Fast` → 60/s pour le lecteur ouvert), tous sur le même battement : le compositeur dessine 30 images/s en tout,
+  pas 30 par élément. Le visualiseur (`MediaView._frames`) et `LyricsPanel` (`Step` place la ligne d'après le temps
+  écoulé depuis le dernier `Sync`, `Rest` quand elle est finie, en pause, ou `Unloaded`) y sont. Le défilement suit
+  maintenant une courbe `smoothstep` (avant : bezier depuis l'attente, linéaire en reprise). À mesurer chez le
+  propriétaire ; si le karaoké paraît saccadé à 30/s, `FramePace.Slow` règle tout d'un coup. Mesuré après : ~1,5 % en
+  moyenne (Debug), pics de 4 à 9 % à chaque nouvelle ligne de paroles (thread UI : texte remis en page et ressorts des
+  quatre lignes, dans les trois panneaux, dont deux cachés chez lui : paroles dans la barre des tâches). Désormais
+  `MediaView` ne synchronise `LyricsLines` que si `LinesSeen` (notch ouverte sur le lecteur) et `CompactLyrics` que si
+  `CompactSeen` (sur la pilule, notch fermée) ; un panneau en retard (`_linesBehind` / `_compactBehind`) se rattrape
+  par `LyricsViewModel.Resync` (`CatchUpLyrics` à `ExpandedChanged`, `SelectionChanged`, `ShowLyricsMode`).
+- **Crochets bas niveau sur leur propre thread (1.1.4, pas encore vu chez le propriétaire)** : « mon curseur se
+  déchire, il se téléporte » en bougeant dans une note ouverte. Windows appelle un `WH_MOUSE_LL` / `WH_KEYBOARD_LL` sur
+  le thread qui l'a posé et retient chaque mouvement de souris et chaque touche, partout, jusqu'à sa réponse : posés
+  sur le thread UI (`ClickWatcher` tant que la notch est engagée, `PointerWatcher`, `GlobalShortcut` en permanence),
+  le curseur attendait chaque mise en page de la note. **`Windowing/HookThread`** : un thread à lui (boucle de messages,
+  priorité haute, `Set` / `Remove` exécutés là-bas et attendus), les rappels n'y font que lire et passer la main au
+  dispatcher UI comme avant (champs lus là-bas : `volatile`, position de `PointerWatcher` en un `long`). Testé hors app :
+  pose 10 ms, retrait 1 ms. Aussi : ouvrir une note bloquait le thread UI 12 à 134 ms (trace `dotnet-trace`), dont
+  82 ms de `RichNoteEditor.Mend` sur toute la note ; `MayHaveBoxLook` le saute quand le RTF ne cite ni la police des
+  cases ni leurs encres (une note avec cases le paie encore).
 - **Radio lofi** — nouveau (1.1.3), jamais vu à l'écran. `Modules/Media/Radio/` :
   - **Retour utilisateur (2e tour)** : « pas de dégradé, pas de background, pas d'icônes comme ça » → de vraies pochettes
     (celles des stations), aucun fond ni icône sur les cartes et les ambiances (texte seul, l'ambiance choisie éclairée
@@ -859,8 +896,8 @@ paramètres et de l'accueil, un ancien réglage « non » n'est plus lu ; reflé
   (`resting` vrai, `nest` faux pendant `IsHandle`).
 - **Annonces** : avec elle, le message commence après elle (`MascotToastShift` dans la translation et `extra`) et le
   glyphe disparaît (sauf anneau de progression). Le visualiseur compact du lecteur s'efface (`n.Mascot`).
-- **Musique** : `NotchContext.ShareBeat(_state)` pendant la lecture (le jeu de propriétés du lecteur, `Bass` mis à jour
-  à chaque image, et `L0`…`L3`, les niveaux du petit visualiseur) → `MascotView.Groove` → `p.Beat` et `p.L2`, `p.L3`
+- **Musique** : `NotchContext.ShareBeat(_sound)` pendant la lecture (le jeu de propriétés des niveaux, `Bass` mis à
+  jour à chaque image du visualiseur, ~30/s fermée, et `L0`…`L3`, les niveaux du petit visualiseur) → `MascotView.Groove` → `p.Beat` et `p.L2`, `p.L3`
   liés sur le compositeur ; `p.Wave` (ressort) la change en onde : le corps devient la barre du milieu (gélule
   centrée qui s'étire sur la basse), une barre épaisse de chaque côté (`CreateBar`, non découpée) suit les niveaux (peu d'éléments : lisible à 28 px), relevés pour bouger avec toute musique : `Pow(niveau, 0.7) × 1,35` et la basse (`Kick` = `Pow(basse, 0.75) × 1,3`), le corps s'étirant de 60 % sur le kick.
   Humeur `Groove`, jamais endormie.
@@ -901,7 +938,12 @@ paramètres et de l'accueil, un ancien réglage « non » n'est plus lu ; reflé
   clic droit sur la bulle du volume (`ContextRequested`, marqué traité : pas le menu de la notch). Les sessions audio de
   la sortie par défaut (NAudio `AudioSessionManager`), lues à l'ouverture et lâchées à la fermeture (rien n'est suivi
   entre-temps) ; regroupées par programme (un navigateur en a plusieurs), expirées et la nôtre exclues ; triées : sons
-  système, celles qui jouent, puis par nom. Nom : celui que donne la session (sauf « @… »), sinon la description du
+  système, celles qui jouent, puis par nom. **Jamais sur le thread UI** (1.1.4, signalé par le propriétaire :
+  « ça freeze quand je clique ») : `ReadAsync` lit sur une file de travail du pool (`VolumeMixer.Queue`, une chose
+  après l'autre ; ~150 ms la première fois mesurés hors app, 6 à 8 ms ensuite), `OpenMixer` attend puis ouvre
+  (`_mixerAsked` : fermé ou rouvert entre-temps, la lecture est laissée). `MixerApp` garde volume / muet / « joue » lus
+  avec lui ; un changement s'affiche tout de suite et part sur la file, les mouvements d'un curseur regroupés (seul le
+  dernier est appliqué), rien après `Release`. Nom : celui que donne la session (sauf « @… »), sinon la description du
   programme, sinon son nom nettoyé (`VolumeMixer.Tidy` : « VALORANT-Win64-Shipping » → « VALORANT »). Chemin du programme
   par `NativeMethods.ProcessPath` (`PROCESS_QUERY_LIMITED_INFORMATION` + `QueryFullProcessImageName`, comme le
   Gestionnaire des tâches : rien n'est lu du processus, important avec un anti-triche), icône par `ShellIcons` (celui de

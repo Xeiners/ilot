@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Microsoft.UI.Dispatching;
 using Ilot.Interop;
@@ -17,12 +16,14 @@ internal sealed class PointerWatcher : IDisposable
     private readonly DispatcherQueue _dispatcher;
     private readonly NativeMethods.LowLevelMouseProc _callback; // Kept alive: native code holds a pointer to it.
     private nint _hook;
+
+    // Set on the UI thread, read by the hook on its own thread (see HookThread): the area is written before the action
+    // that reads it, the place as one value.
     private RectInt32 _area;
-    private Action? _left;
-    private Action<int, int>? _moved;
-    private int _x;
-    private int _y;
-    private bool _queued;
+    private volatile Action? _left;
+    private volatile Action<int, int>? _moved;
+    private long _place;
+    private int _queued;
 
     public PointerWatcher(DispatcherQueue dispatcher)
     {
@@ -54,12 +55,8 @@ internal sealed class PointerWatcher : IDisposable
     {
         if (_hook == 0)
         {
-            _hook = NativeMethods.SetWindowsHookEx(
-                NativeMethods.WH_MOUSE_LL, Marshal.GetFunctionPointerForDelegate(_callback), NativeMethods.GetModuleHandle(null), 0);
-            if (_hook == 0)
-            {
-                Debug.WriteLine($"[Pointer] Not followed: error {Marshal.GetLastPInvokeError()}");
-            }
+            // On the hook thread: the pointer never waits on the UI thread (see HookThread).
+            _hook = HookThread.Set(NativeMethods.WH_MOUSE_LL, Marshal.GetFunctionPointerForDelegate(_callback), "Pointer");
         }
     }
 
@@ -67,16 +64,13 @@ internal sealed class PointerWatcher : IDisposable
     {
         _left = null;
         _moved = null;
-        if (_hook != 0)
-        {
-            NativeMethods.UnhookWindowsHookEx(_hook);
-            _hook = 0;
-        }
+        HookThread.Remove(_hook);
+        _hook = 0;
     }
 
     public void Dispose() => Stop();
 
-    /// <summary>Called by Windows for every mouse event, everywhere: it must decide fast, and do nothing else.</summary>
+    /// <summary>Called by Windows for every mouse event, everywhere (on the hook thread): it must decide fast, and do nothing else.</summary>
     private unsafe nint OnMouse(int code, nint wParam, nint lParam)
     {
         if (code >= 0 && (uint)wParam == NativeMethods.WM_MOUSEMOVE)
@@ -84,8 +78,9 @@ internal sealed class PointerWatcher : IDisposable
             var mouse = (NativeMethods.MouseHookData*)lParam;
             if (_left is { } left)
             {
-                bool inside = mouse->X >= _area.X && mouse->X < _area.X + _area.Width
-                    && mouse->Y >= _area.Y && mouse->Y < _area.Y + _area.Height;
+                var area = _area;
+                bool inside = mouse->X >= area.X && mouse->X < area.X + area.Width
+                    && mouse->Y >= area.Y && mouse->Y < area.Y + area.Height;
                 if (!inside)
                 {
                     _left = null;
@@ -94,15 +89,14 @@ internal sealed class PointerWatcher : IDisposable
             }
             else if (_moved is not null)
             {
-                _x = mouse->X;
-                _y = mouse->Y;
-                if (!_queued)
+                Interlocked.Exchange(ref _place, ((long)mouse->X << 32) | (uint)mouse->Y);
+                if (Interlocked.Exchange(ref _queued, 1) == 0)
                 {
-                    _queued = true;
                     _dispatcher.TryEnqueue(() =>
                     {
-                        _queued = false;
-                        _moved?.Invoke(_x, _y);
+                        Interlocked.Exchange(ref _queued, 0);
+                        long place = Interlocked.Read(ref _place);
+                        _moved?.Invoke((int)(place >> 32), (int)place);
                     });
                 }
             }

@@ -61,6 +61,10 @@ public sealed partial class MediaView : UserControl
     private const double AttackSeconds = 0.035;
     private const double ReleaseSeconds = 0.2;
 
+    // The visualizer moves on FramePace's beat (30 images a second closed, 60 open on the player). A level that moved
+    // less than Unseen (a tenth of a pixel) is not sent: silence costs nothing.
+    private const float Unseen = 0.004f;
+
     private static readonly TimeSpan ClockInterval = TimeSpan.FromMilliseconds(250);
 
     private const int WheelNotch = 120;
@@ -108,6 +112,16 @@ public sealed partial class MediaView : UserControl
     private readonly string[] _bandNames;
     private readonly float[] _targets;
     private readonly float[] _levels;
+    private readonly float[] _sentBars;
+    private readonly float[] _sentBands;
+    private float _sentBass;
+
+    // The music's levels (L0…, B0…, Bass; a in the expressions), apart from the player's state (m): changing them
+    // many times a second re-evaluates only what follows the music, not every binding of the player.
+    private readonly CompositionPropertySet _sound;
+    private FramePace.Pacer? _frames; // On the beat while the music plays.
+    private bool _linesBehind = true; // The open player's lines, not synced while hidden (see LinesSeen).
+    private bool _compactBehind = true; // The pill's sung line, likewise (see CompactSeen).
     private readonly SpriteVisual _glow;
     private readonly CompositionRadialGradientBrush _glowBrush;
     private readonly CompositionColorGradientStop[] _glowStops;
@@ -157,7 +171,8 @@ public sealed partial class MediaView : UserControl
         _pillArt = new SpringChannel(_state, "PillArt", InPill ? 1 : 0);
         _live = new SpringChannel(_state, "Live", viewModel.IsLive ? 1 : 0);
         _state.InsertScalar("KeepBack", 1);
-        _state.InsertScalar("Bass", 0);
+        _sound = _compositor.CreatePropertySet();
+        _sound.InsertScalar("Bass", 0);
 
         _accentBrush = new SolidColorBrush(viewModel.Accent);
         _bars = CreateBars(Equalizer, CompactBarCount, BarWidth);
@@ -166,6 +181,8 @@ public sealed partial class MediaView : UserControl
         _bandNames = Names("B", _spectrumBars.Length);
         _targets = new float[spectrum.BandCount];
         _levels = new float[spectrum.BandCount];
+        _sentBars = new float[_bars.Length];
+        _sentBands = new float[_spectrumBars.Length];
         PinIndicator.Background = _accentBrush;
         ArtworkFront.Source = viewModel.Artwork;
 
@@ -200,10 +217,21 @@ public sealed partial class MediaView : UserControl
         ShowPresence();
         ViewModel.PropertyChanged += OnViewModelPropertyChanged;
         Lyrics.PropertyChanged += OnLyricsPropertyChanged;
+        // Each panel follows the lines only while it can be seen (a new line sets text out and springs every slot); one
+        // left behind catches up when it shows again (see CatchUpLyrics).
         Lyrics.Synced += (_, position) =>
         {
-            LyricsLines.Sync(position);
-            CompactLyrics.Sync(position);
+            _linesBehind = !LinesSeen;
+            if (!_linesBehind)
+            {
+                LyricsLines.Sync(position);
+            }
+
+            _compactBehind = !CompactSeen;
+            if (!_compactBehind)
+            {
+                CompactLyrics.Sync(position);
+            }
         };
         LyricsLines.SetLyrics(lyrics.Content);
         CompactLyrics.SetLyrics(lyrics.Content);
@@ -232,14 +260,18 @@ public sealed partial class MediaView : UserControl
         };
         _context.ExpandedChanged += (_, _) =>
         {
-            UpdateClock();
+            UpdateTimeline(); // The clock, and the progress bar gliding only while it shows.
             UpdateLivePulse();
             UpdateLyricsTracking();
+            UpdateVisualizer();
+            CatchUpLyrics();
         };
         _context.SelectionChanged += (_, _) =>
         {
-            UpdateClock();
+            UpdateTimeline();
             UpdateLivePulse();
+            UpdateVisualizer();
+            CatchUpLyrics();
         };
         _radio.Changed += (_, _) => ShowLive();
         ShowLive();
@@ -298,7 +330,7 @@ public sealed partial class MediaView : UserControl
         for (int i = 0; i < count; i++)
         {
             names[i] = prefix + i;
-            _state.InsertScalar(names[i], 0);
+            _sound.InsertScalar(names[i], 0);
         }
 
         return names;
@@ -373,8 +405,8 @@ public sealed partial class MediaView : UserControl
         // Ambient light: blooms with the opening, only when something plays, and breathes with the bass. It fades
         // with the player's tab (none on another: it is out of OpenContent) but never slides: it must always end
         // inside the shape.
-        Bind($"Clamp(n.Progress * m.Present * (0.75 + 0.6 * m.Bass), 0, 1) * {NotchContext.TabOpacity}")
-            .Start(_glow, "Opacity");
+        Bind($"Clamp(n.Progress * m.Present * (0.75 + 0.6 * a.Bass), 0, 1) * {NotchContext.TabOpacity}")
+            .With("a", _sound).Start(_glow, "Opacity");
 
         // Right column: lyrics when the track has some, the large visualizer otherwise; both bloom in with the
         // opening, slightly after the player, and cross-fade when lyrics arrive.
@@ -400,7 +432,8 @@ public sealed partial class MediaView : UserControl
         {
             var bar = VisualOf(bars[i]);
             bar.CenterPoint = new Vector3((float)width / 2, (float)height / 2, 0);
-            Bind($"Vector3(1, Lerp(r, r + (1 - r) * m.{names[i]}, Clamp(m.Playing, 0, 1)), 1)").With("r", rest).Start(bar, "Scale");
+            Bind($"Vector3(1, Lerp(r, r + (1 - r) * a.{names[i]}, Clamp(m.Playing, 0, 1)), 1)")
+                .With("r", rest).With("a", _sound).Start(bar, "Scale");
         }
     }
 
@@ -752,8 +785,24 @@ public sealed partial class MediaView : UserControl
     /// <summary>The sung line goes on the closed pill: there are lyrics, and they are not wanted on the taskbar.</summary>
     private bool InPill => Lyrics.IsShown && _settings.LyricsPlace != AppSettings.LyricsInTaskbar;
 
+    /// <summary>The open player's lines can be seen: the notch open on its tab.</summary>
+    private bool LinesSeen => IsLoaded && _context.IsVisible;
+
+    /// <summary>The pill's sung line can be seen: it goes on the pill, and the notch is closed (it fades as it opens).</summary>
+    private bool CompactSeen => IsLoaded && InPill && !_context.IsExpanded;
+
+    /// <summary>A lyrics panel left behind while hidden shows again: the lyrics say where they are, it takes it up.</summary>
+    private void CatchUpLyrics()
+    {
+        if ((_linesBehind && LinesSeen) || (_compactBehind && CompactSeen))
+        {
+            Lyrics.Resync();
+        }
+    }
+
     private void ShowLyricsMode()
     {
+        CatchUpLyrics();
         _lyricsShown.AnimateTo(Lyrics.IsShown ? 1 : 0, Motion.Fade);
         _pillLyrics.AnimateTo(InPill ? 1 : 0, Motion.Fade);
         _pillArt.AnimateTo(InPill ? 1 : 0, Motion.Fade);
@@ -858,31 +907,53 @@ public sealed partial class MediaView : UserControl
 
     // ── Visualizer ──────────────────────────────────────────────────────────────────────────────────────────
 
-    /// <summary>Listens to the audio and animates the bars only while something plays.</summary>
+    /// <summary>
+    /// Listens to the audio and animates the bars only while something plays, on <see cref="FramePace"/>'s beat: 30
+    /// images a second on the closed pill, 60 on the open player.
+    /// </summary>
     private void UpdateVisualizer()
     {
         bool run = IsLoaded && ViewModel.IsPlaying;
         _spectrum.SetEnabled(run);
-        if (run == _visualizerRunning)
+        if (run != _visualizerRunning)
+        {
+            _visualizerRunning = run;
+            _context.ShareBeat(run ? _sound : null); // The mascot dances to the bass (a.Bass) while the music plays.
+            if (run)
+            {
+                _frameClock.Restart();
+                _frames = FramePace.Join(OnFrame);
+            }
+            else
+            {
+                _frames?.Dispose();
+                _frames = null;
+            }
+        }
+
+        if (_frames is not null)
+        {
+            _frames.Fast = _context.IsVisible;
+        }
+    }
+
+    /// <summary>A level to the compositor, unless it barely moved since the last one sent.</summary>
+    private void Send(string name, float level, ref float sent)
+    {
+        if (Math.Abs(level - sent) < Unseen)
         {
             return;
         }
 
-        _visualizerRunning = run;
-        _context.ShareBeat(run ? _state : null); // The mascot dances to the bass (m.Bass) while the music plays.
-        if (run)
-        {
-            _frameClock.Restart();
-            CompositionTarget.Rendering += OnRendering;
-        }
-        else
-        {
-            CompositionTarget.Rendering -= OnRendering;
-        }
+        sent = level;
+        _sound.InsertScalar(name, level);
     }
 
-    /// <summary>Once per frame while playing: eases every bar toward the live spectrum.</summary>
-    private void OnRendering(object? sender, object e)
+    /// <summary>
+    /// Each image of the visualizer while playing: eases every bar toward the live spectrum. The large one's bands go
+    /// only while it can show (notch open on the player): closed, the pill's bars and the bass are all that moves.
+    /// </summary>
+    private void OnFrame()
     {
         double elapsed = Math.Min(_frameClock.Elapsed.TotalSeconds, 0.1);
         _frameClock.Restart();
@@ -901,11 +972,15 @@ public sealed partial class MediaView : UserControl
 
         double attack = 1 - Math.Exp(-elapsed / AttackSeconds);
         double release = 1 - Math.Exp(-elapsed / ReleaseSeconds);
+        bool open = _context.IsVisible;
         for (int i = 0; i < _levels.Length; i++)
         {
             float target = _targets[i];
             _levels[i] += (float)((target - _levels[i]) * (target > _levels[i] ? attack : release));
-            _state.InsertScalar(_bandNames[i], _levels[i]);
+            if (open)
+            {
+                Send(_bandNames[i], _levels[i], ref _sentBands[i]);
+            }
         }
 
         // The small visualizer groups neighbouring bands; each bar shows the loudest of its group.
@@ -918,7 +993,7 @@ public sealed partial class MediaView : UserControl
                 loudest = Math.Max(loudest, _levels[band]);
             }
 
-            _state.InsertScalar(_barNames[bar], loudest);
+            Send(_barNames[bar], loudest, ref _sentBars[bar]);
         }
 
         // The glow breathes with the low end: kicks light it up, it fades back gently.
@@ -930,7 +1005,7 @@ public sealed partial class MediaView : UserControl
         }
 
         _bass += (bass - _bass) * (bass > _bass ? attack : release * 0.5);
-        _state.InsertScalar("Bass", (float)_bass);
+        Send("Bass", (float)_bass, ref _sentBass);
     }
 
     /// <summary>No audio device to listen to: keep the bars alive with an organic motion.</summary>
@@ -961,7 +1036,10 @@ public sealed partial class MediaView : UserControl
         var position = timeline.PositionAt(DateTimeOffset.Now, playing);
         double rate = Math.Max(timeline.PlaybackRate, 0.01);
         var remaining = TimeSpan.FromSeconds((timeline.Duration - position).TotalSeconds / rate);
-        TimelineScrubber.ShowProgress(position / timeline.Duration, remaining, playing);
+        // It glides only while it can be seen: a glide runs the length of the track, and as long as one runs the compositor
+        // draws every image of the screen (144 a second and more), the notch closed too. Opening, it starts from where the
+        // track is (see the ExpandedChanged and SelectionChanged handlers).
+        TimelineScrubber.ShowProgress(position / timeline.Duration, remaining, playing && IsLoaded && _context.IsVisible);
 
         bool hours = timeline.Duration.TotalHours >= 1;
         ElapsedColumn.Width = new GridLength(hours ? 40 : 28);

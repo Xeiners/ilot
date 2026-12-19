@@ -119,6 +119,9 @@ public sealed class LyricsViewModel : ObservableObject
     /// </summary>
     public event EventHandler<LyricsPosition>? Synced;
 
+    /// <summary>Says again where the lyrics are (<see cref="Synced"/>): for a view that stopped following while hidden.</summary>
+    public void Resync() => Sync();
+
     private async void OnSnapshot(MediaSnapshot snapshot)
     {
         string key = snapshot.HasSession && !snapshot.IsLive && snapshot.Title.Length > 0 ? $"{snapshot.Artist}\u001F{snapshot.Title}" : "";

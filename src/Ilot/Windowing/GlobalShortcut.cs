@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Microsoft.UI.Dispatching;
 using Ilot.Interop;
@@ -37,7 +36,7 @@ public class GlobalShortcut : IDisposable
     private nint _hook;
     private KeyGesture _gesture;
     private ushort _swallowing;
-    private TaskCompletionSource<KeyGesture?>? _recording;
+    private volatile TaskCompletionSource<KeyGesture?>? _recording;
 
     /// <param name="name">What it is for, in the debug output.</param>
     /// <param name="saved">The shortcut as the settings keep it.</param>
@@ -113,12 +112,8 @@ public class GlobalShortcut : IDisposable
         bool wanted = _enabled() || _recording is not null;
         if (wanted && _hook == 0)
         {
-            _hook = NativeMethods.SetWindowsHookEx(
-                NativeMethods.WH_KEYBOARD_LL, Marshal.GetFunctionPointerForDelegate(_callback), NativeMethods.GetModuleHandle(null), 0);
-            if (_hook == 0)
-            {
-                Debug.WriteLine($"[{_name}] Shortcut not taken: error {Marshal.GetLastPInvokeError()}");
-            }
+            // On the hook thread: no key, anywhere, waits on the UI thread (see HookThread).
+            _hook = HookThread.Set(NativeMethods.WH_KEYBOARD_LL, Marshal.GetFunctionPointerForDelegate(_callback), _name);
         }
         else if (!wanted)
         {
@@ -128,14 +123,14 @@ public class GlobalShortcut : IDisposable
 
     private void Unhook()
     {
-        if (_hook != 0)
-        {
-            NativeMethods.UnhookWindowsHookEx(_hook);
-            _hook = 0;
-        }
+        HookThread.Remove(_hook);
+        _hook = 0;
     }
 
-    /// <summary>Called by Windows for every key, everywhere: it must decide fast, and do nothing else.</summary>
+    /// <summary>
+    /// Called by Windows for every key, everywhere, on the hook thread: it must decide fast, and do nothing else. What it
+    /// reads of the notch (the shortcut, whether it is on, a recording) is set on the UI thread, a value at a time.
+    /// </summary>
     private unsafe nint OnKey(int code, nint wParam, nint lParam)
     {
         if (code >= 0)

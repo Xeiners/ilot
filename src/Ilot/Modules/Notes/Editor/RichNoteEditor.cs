@@ -196,7 +196,11 @@ public sealed partial class RichNoteEditor : RichEditBox
             }
 
             Document.GetText(TextGetOptions.None, out string loaded);
-            Mend(0, loaded.Length);
+            if (MayHaveBoxLook(content))
+            {
+                Mend(0, loaded.Length); // Walks every run of the note (80 ms and more for a long one): only when it may help.
+            }
+
             FitSpellCheck(loaded.Length, loading: true);
             Document.ClearUndoRedoHistory();
             Document.Selection.SetRange(0, 0);
@@ -1026,6 +1030,18 @@ public sealed partial class RichNoteEditor : RichEditBox
         format.Name == BoxFont || Same(format.ForegroundColor, BoxInk) || Same(format.ForegroundColor, TickedInk);
 
     private static bool Same(Color a, Color b) => a.A == b.A && a.R == b.R && a.G == b.G && a.B == b.B;
+
+    /// <summary>
+    /// Whether a saved note may hold text with a box's look (see <see cref="Mend"/>): RTF lists every font and colour its
+    /// text uses, so one without the boxes' font or inks has none. Markdown from before: it may.
+    /// </summary>
+    private static bool MayHaveBoxLook(string content) =>
+        !content.StartsWith(@"{\rtf", StringComparison.Ordinal)
+        || content.Contains(BoxFont, StringComparison.Ordinal)
+        || content.Contains(RtfColor(BoxInk), StringComparison.Ordinal)
+        || content.Contains(RtfColor(TickedInk), StringComparison.Ordinal);
+
+    private static string RtfColor(Color color) => $@"\red{color.R}\green{color.G}\blue{color.B}";
 
     /// <summary>
     /// <paramref name="format"/> with the text's look: the editor's ink (its Foreground) and the text font; everything

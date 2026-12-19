@@ -109,6 +109,8 @@ public sealed partial class PomodoroView : UserControl
                 _settingsDrop = null;
                 SettingsButton.Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
             }
+
+            ShowRing();
         };
         context.SelectionChanged += (_, _) =>
         {
@@ -116,6 +118,8 @@ public sealed partial class PomodoroView : UserControl
             {
                 CloseSettings();
             }
+
+            ShowRing();
         };
         _timer.Changed += (_, _) => Show();
         _timer.Finished += (_, phase) => OnFinished(phase);
@@ -368,15 +372,16 @@ public sealed partial class PomodoroView : UserControl
     }
 
     /// <summary>
-    /// The arc at the time left: running, one linear animation from now to the phase's end (the compositor draws it, no
-    /// tick); otherwise still where it is.
+    /// The arc at the time left: running and on screen, one linear animation from now to the phase's end (the compositor
+    /// draws it, no tick); otherwise still where it is. Never while it is hidden: as long as an animation runs, the
+    /// compositor draws every image of the screen, for the whole phase.
     /// </summary>
     private void ShowRing()
     {
         _ring.StopAnimation("Left");
         float left = (float)_timer.LeftShare;
         _ring.InsertScalar("Left", left);
-        if (_timer.State != PomodoroState.Running || _timer.Left <= TimeSpan.Zero)
+        if (_timer.State != PomodoroState.Running || _timer.Left <= TimeSpan.Zero || !_context.IsVisible)
         {
             return;
         }

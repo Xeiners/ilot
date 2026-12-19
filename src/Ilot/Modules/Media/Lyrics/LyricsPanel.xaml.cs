@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Numerics;
 using Microsoft.UI.Composition;
 using Microsoft.UI.Xaml.Controls;
@@ -16,7 +17,8 @@ namespace Ilot.Modules.Media.Lyrics;
 /// Each of the four recycled lines has a spring-driven "slot" (−2 leaving above, −1 previous, 0 sung, 1 next,
 /// 2 waiting below) from which expressions derive its position, scale and opacity: moving to the next line just
 /// shifts every slot by one. A line too long for the panel scrolls instead of being cut: it holds briefly, glides
-/// to its end over the time the line is sung, and stops. Everything runs on the compositor.
+/// to its end over the time the line is sung, and stops. The slots run on the compositor; the sung line's scrolling and
+/// karaoke move on <see cref="FramePace"/>'s beat (30 images a second), placed from the time at each beat.
 /// </remarks>
 public sealed partial class LyricsPanel : UserControl
 {
@@ -49,7 +51,6 @@ public sealed partial class LyricsPanel : UserControl
     private readonly int[] _roles = [-1, 0, 1, 2];
     private readonly Compositor _compositor;
     private readonly CompositionPropertySet _style;
-    private readonly CompositionEasingFunction _linear;
     private readonly CompositionEasingFunction _glide;
     private SyncedLyrics? _lyrics;
     private int _index = int.MinValue;
@@ -59,8 +60,18 @@ public sealed partial class LyricsPanel : UserControl
     private bool _flushRight;
     private bool _karaoke;
 
+    // The sung line, moving on the beat (FramePace) rather than by compositor animations: one of those, running the length
+    // of a line, would have the whole screen drawn at its own rate (144 images a second and more) all song long.
+    private FramePace.Pacer? _pacer;
+    private int _moving = -1;
+    private double _into; // Seconds into the line at the last Sync…
+    private long _syncedAt; // …taken then (Stopwatch).
+    private double _length;
+    private bool _playing;
+
     public LyricsPanel()
     {
+        Unloaded += (_, _) => Rest(); // The next Sync puts it back on the beat.
         InitializeComponent();
         Loc.Apply(this); // English, if so: its texts translated in place.
         _lines = [LineA, LineB, LineC, LineD];
@@ -69,7 +80,6 @@ public sealed partial class LyricsPanel : UserControl
         _slots = new SpringChannel[_lines.Length];
         _overflow = new double[_lines.Length];
         _compositor = ElementCompositionPreview.GetElementVisual(this).Compositor;
-        _linear = _compositor.CreateLinearEasingFunction();
         _glide = _compositor.CreateCubicBezierEasingFunction(new Vector2(0.45f, 0), new Vector2(0.55f, 1));
         _style = _compositor.CreatePropertySet();
         _style.InsertScalar("Next", 1);
@@ -242,6 +252,8 @@ public sealed partial class LyricsPanel : UserControl
     {
         _lyrics = lyrics;
         _index = int.MinValue;
+        _moving = -1;
+        Rest();
         for (int i = 0; i < _lines.Length; i++)
         {
             SetText(i, "");
@@ -261,12 +273,51 @@ public sealed partial class LyricsPanel : UserControl
             MoveTo(position.Index);
         }
 
-        int sung = Array.IndexOf(_roles, 0);
-        Scroll(sung, position);
-        if (_karaoke)
+        // From here the sung line moves on the beat (see FramePace), from where playback stands.
+        _moving = Array.IndexOf(_roles, 0);
+        _into = position.IntoLine.TotalSeconds;
+        _length = position.LineLength.TotalSeconds;
+        _playing = position.IsPlaying;
+        _syncedAt = Stopwatch.GetTimestamp();
+        _states[_moving].StopAnimation("Scroll");
+        _states[_moving].StopAnimation("Fill");
+        if (Step())
         {
-            Sing(sung, position);
+            _pacer ??= FramePace.Join(OnBeat);
         }
+        else
+        {
+            Rest();
+        }
+    }
+
+    private void OnBeat()
+    {
+        if (!Step())
+        {
+            Rest();
+        }
+    }
+
+    /// <summary>Nothing moves any more (the line sung, paused, the panel gone): off the beat.</summary>
+    private void Rest()
+    {
+        _pacer?.Dispose();
+        _pacer = null;
+    }
+
+    /// <summary>Puts the sung line where playback stands: its scrolling, its karaoke. Whether it still has to move.</summary>
+    private bool Step()
+    {
+        if (_moving < 0)
+        {
+            return false;
+        }
+
+        double now = _into + (_playing ? Stopwatch.GetElapsedTime(_syncedAt).TotalSeconds : 0);
+        bool scrolling = Scroll(_moving, now);
+        bool filling = _karaoke && Sing(_moving, now);
+        return _playing && (scrolling || filling);
     }
 
     /// <summary>
@@ -315,71 +366,46 @@ public sealed partial class LyricsPanel : UserControl
         }
     }
 
-    private void Scroll(int line, LyricsPosition position)
+    /// <summary>
+    /// A line too long for the panel at <paramref name="now"/> seconds into it: holds its start, glides (easing in and
+    /// out) so its end shows a little before the line is over, and stops. Whether it still has to glide.
+    /// </summary>
+    private bool Scroll(int line, double now)
     {
         var state = _states[line];
-        state.StopAnimation("Scroll");
         double overflow = _overflow[line];
-        double length = position.LineLength.TotalSeconds;
-        if (overflow <= 0 || length <= 0)
+        if (overflow <= 0 || _length <= 0)
         {
             state.InsertScalar("Scroll", 0);
-            return;
+            return false;
         }
 
-        // Hold, glide to the end, hold: a short line glides faster, never past the moment the next one starts.
-        double end = length * ScrollEndFraction;
+        double end = _length * ScrollEndFraction;
         double start = Math.Min(ScrollHoldSeconds, end * 0.25);
-        double now = Math.Clamp(position.IntoLine.TotalSeconds, 0, length);
+        now = Math.Clamp(now, 0, _length);
         double progress = now <= start ? 0 : now >= end ? 1 : (now - start) / (end - start);
+        progress = progress * progress * (3 - 2 * progress);
         state.InsertScalar("Scroll", (float)(-overflow * progress));
-        if (!position.IsPlaying || now >= end)
-        {
-            return;
-        }
-
-        var glide = _compositor.CreateScalarKeyFrameAnimation();
-        double remaining = end - now;
-        if (now < start)
-        {
-            glide.InsertKeyFrame((float)((start - now) / remaining), 0, _linear);
-            glide.InsertKeyFrame(1, (float)-overflow, _glide);
-        }
-        else
-        {
-            glide.InsertKeyFrame(1, (float)-overflow, _linear);
-        }
-
-        glide.Duration = TimeSpan.FromSeconds(remaining);
-        state.StartAnimation("Scroll", glide);
+        return now < end;
     }
 
     /// <summary>
-    /// Karaoke: the sung line brightens from the left, evenly over the time it is sung (filled a little before the next
-    /// line starts), on the compositor; paused, it stays where it is.
+    /// Karaoke at <paramref name="now"/> seconds into the line: it brightens from the left, evenly over the time it is
+    /// sung (filled a little before the next line starts). Whether it is still filling.
     /// </summary>
-    private void Sing(int line, LyricsPosition position)
+    private bool Sing(int line, double now)
     {
         var state = _states[line];
-        state.StopAnimation("Fill");
-        double end = position.LineLength.TotalSeconds * FillEndFraction;
+        double end = _length * FillEndFraction;
         if (end <= 0)
         {
             state.InsertScalar("Fill", 1); // Its length unknown (the last line): bright at once.
-            return;
+            return false;
         }
 
-        double now = Math.Clamp(position.IntoLine.TotalSeconds, 0, end);
+        now = Math.Clamp(now, 0, end);
         state.InsertScalar("Fill", (float)(now / end));
-        if (!position.IsPlaying || now >= end)
-        {
-            return;
-        }
-
-        var fill = _compositor.CreateScalarKeyFrameAnimation();
-        fill.InsertKeyFrame(1, 1, _linear);
-        fill.Duration = TimeSpan.FromSeconds(end - now);
-        state.StartAnimation("Fill", fill);
+        return now < end;
     }
 
     /// <summary>The line just sung, all of it bright as it goes.</summary>

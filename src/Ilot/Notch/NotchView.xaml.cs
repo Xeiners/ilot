@@ -110,6 +110,7 @@ public sealed partial class NotchView : UserControl
     private SpringChannel? _mixerShown;
     private bool _mixerOpen;
     private bool _mixerShowing; // Open, or still fading out.
+    private int _mixerAsked; // Each opening's reading of the apps: only the latest one shows.
     private readonly ContainerVisual _pod;
     private readonly NotchSurface _surface;
     private int _lastTab;
@@ -2510,7 +2511,11 @@ public sealed partial class NotchView : UserControl
     private const double MixerTop = 4;
     private const double MixerEdge = 6;
 
-    private void OpenMixer()
+    /// <summary>
+    /// The mixer opens once its apps are read, off the UI thread (Windows' audio can take a while to answer): the notch
+    /// keeps moving meanwhile. Closed, or opened again, before they come: that reading is left.
+    /// </summary>
+    private async void OpenMixer()
     {
         if (_quick is null || _mixerShown is null || _mixerOpen || _phase != NotchPhase.Expanded || !QuickShown)
         {
@@ -2518,8 +2523,15 @@ public sealed partial class NotchView : UserControl
         }
 
         _mixerOpen = true;
+        int asked = ++_mixerAsked;
+        var apps = await _quick.Mixer.ReadAsync();
+        if (!_mixerOpen || asked != _mixerAsked || _phase != NotchPhase.Expanded || !QuickShown)
+        {
+            return;
+        }
+
         _mixerShowing = true;
-        Mixer.Show(_quick.Mixer.Read(), _quick.Icons);
+        Mixer.Show(apps, _quick.Icons);
         Mixer.Visibility = Visibility.Visible;
         Mixer.IsHitTestVisible = true;
         _mixerShown.AnimateTo(1, Motion.Toggle);

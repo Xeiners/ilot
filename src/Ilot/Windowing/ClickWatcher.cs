@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Microsoft.UI.Dispatching;
 using Ilot.Interop;
@@ -16,7 +15,7 @@ internal sealed class ClickWatcher : IDisposable
     private readonly nint _window;
     private readonly NativeMethods.LowLevelMouseProc _callback; // Kept alive: native code holds a pointer to it.
     private nint _hook;
-    private Action<nint>? _outside;
+    private volatile Action<nint>? _outside; // Set on the UI thread, read by the hook on its own.
 
     public ClickWatcher(DispatcherQueue dispatcher, nint window)
     {
@@ -34,23 +33,16 @@ internal sealed class ClickWatcher : IDisposable
         _outside = outside;
         if (_hook == 0)
         {
-            _hook = NativeMethods.SetWindowsHookEx(
-                NativeMethods.WH_MOUSE_LL, Marshal.GetFunctionPointerForDelegate(_callback), NativeMethods.GetModuleHandle(null), 0);
-            if (_hook == 0)
-            {
-                Debug.WriteLine($"[Clicks] Not followed: error {Marshal.GetLastPInvokeError()}");
-            }
+            // On the hook thread: the pointer never waits on the UI thread (see HookThread).
+            _hook = HookThread.Set(NativeMethods.WH_MOUSE_LL, Marshal.GetFunctionPointerForDelegate(_callback), "Clicks");
         }
     }
 
     public void Stop()
     {
         _outside = null;
-        if (_hook != 0)
-        {
-            NativeMethods.UnhookWindowsHookEx(_hook);
-            _hook = 0;
-        }
+        HookThread.Remove(_hook);
+        _hook = 0;
     }
 
     public void Dispose() => Stop();
